@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>Map test</title>
+<link rel="canonical" href="/map.html">
+<link rel="next" href="/map.html?page=2">
+<link rel="alternate" hreflang="en" href="/map.html?lang=en">
+<link rel="preconnect" href="http://localhost:8000">
+<link rel="dns-prefetch" href="//map-test.invalid">
+<link rel="stylesheet" href="/net.css">
+<meta http-equiv="refresh" content="3600;url=/second.html?refreshed=1">
+<style>
+  .menu { display: none } .menu.open { display: block }
+  .card { cursor: pointer; padding: 4px; border: 1px solid #888; margin: 2px; width: 120px }
+  button, a { margin: 2px }
+</style>
+</head>
+<body>
+<h1>Map test</h1>
+<nav>
+  <a href="/second.html">Second page</a>
+  <a href="/item/7">Item 7</a> <a href="/item/8">Item 8</a> <a href="/item/9">Item 9</a>
+  <a href="http://localhost:8000/other.html" target="_blank">Elsewhere</a>
+  <a href="#top">Top</a>
+  <a href="mailto:someone@example.com">Mail us</a>
+  <a href="/second.html?pinged=1" ping="/api/beacon?ping=1">Pinged link</a>
+  <a href="/files/report.pdf" download>Report</a>
+  <a href="/vote?id=7&amp;how=up">▲</a>
+</nav>
+<form id="search" action="/search" method="get">
+  <label for="q">검색어</label> <input id="q" name="q" required maxlength="50">
+  <select name="cat"><option value="all">All</option><option value="books">Books</option><option value="music">Music</option></select>
+  <button>Search</button>
+</form>
+<form id="signup" action="/api/any?form=signup" method="post">
+  <input name="name" required placeholder="Your name">
+  <input name="email" type="email" required>
+  <input type="hidden" name="csrf" value="tok123">
+  <label><input type="checkbox" name="agree" value="yes" required> Agree</label>
+  <label><input type="radio" name="plan" value="free" checked> Free</label>
+  <label><input type="radio" name="plan" value="pro"> Pro</label>
+  <textarea name="bio"></textarea>
+  <button type="submit">Sign up</button>
+  <button type="submit" formaction="/api/any?form=draft" name="draft" value="1">Save draft</button>
+</form>
+<form id="upload" action="/api/any?form=upload" method="post" enctype="multipart/form-data">
+  <input type="file" name="doc" accept=".pdf"> <input name="title"> <button>Upload</button>
+</form>
+<form id="jsform" action="/never">
+  <input id="kw" name="keyword" placeholder="키워드"> <button id="jsgo">Find</button>
+</form>
+<form id="hidden-form" action="/api/any?form=hidden" method="post"><input type="hidden" name="h" value="1"></form>
+<div id="cards">
+  <div class="card" data-id="31">Red mug</div>
+  <div class="card" data-id="32">Blue mug</div>
+</div>
+<button id="open-win">Open window</button>
+<button id="route">Route A</button>
+<button id="post">Post JSON</button>
+<button id="cors">Cross-origin PUT</button>
+<button id="xhr">XHR</button>
+<button id="beacon">Beacon</button>
+<button id="ws">WebSocket</button>
+<button id="sync">Sync XHR</button>
+<button id="del">Delete</button>
+<button id="logout">Logout</button>
+<a href="#" id="jslink">JS link</a>
+<a href="javascript:void(0)" id="jsformlink">Submit by script</a>
+<button id="menu-btn">Menu</button>
+<div class="menu" id="menu"><a href="/menu/one">Menu one</a> <a href="/menu/two">Menu two</a></div>
+<input id="suggest" type="search" placeholder="Search suggestions">
+<iframe src="/second.html?framed=1" width="160" height="60"></iframe>
+<p id="out"></p>
+<img src="/pixel.png?lazy=1" loading="lazy" style="margin-top: 4000px" width="1" height="1" alt="far">
+<script src="/map-site.js"></script>
+</body>
+</html>

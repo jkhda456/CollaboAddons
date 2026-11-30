@@ -45,7 +45,7 @@
 #include <wpe/webkit.h>
 #include <wpe/wpe-platform.h>
 
-#include "browser-js.h" /* snapshot_js, target_js, identity_js, devtools_js, challenge_js: the scripts, as C strings (gen-js.py) */
+#include "browser-js.h" /* snapshot_js, target_js, identity_js, devtools_js, challenge_js, map_js: the scripts, as C strings (gen-js.py) */
 #include "human.h"      /* a person's paths and timing for the actions */
 
 /* The browser's own scripts (reading the page, finding targets, counting the input it took) run in
@@ -71,6 +71,7 @@ typedef struct Browser Browser;
 typedef struct Request Request;
 typedef struct JSCall JSCall;
 typedef struct ShotCall ShotCall;
+typedef struct MapRun MapRun;
 typedef void (*JSDone)(Request *r, JSCValue *value, GError *error);
 
 /* JavaScript running for a request */
@@ -214,6 +215,8 @@ struct Browser {
     gboolean proxy_refused;     /* the proxy refused (407) since it was set: libsoup does not ask again */
     char *ca_dir;               /* certificate authorities trusted besides the guest's (tls.c) */
     GPtrArray *ca_trusted;      /* their lines (FILE: SUBJECT) */
+    /* web map --probe under way: the network sealed, navigations stopped (one at a time) */
+    MapRun *map;
 };
 
 struct Request {
@@ -285,6 +288,7 @@ struct Request {
     unsigned settle_generation;
     char *query;
     GString *skipped;
+    MapRun *map;                /* web map: its run (freed before the request is answered) */
 };
 
 static Browser browser;
@@ -654,11 +658,15 @@ static void history_title(const char *uri, const char *title)
 }
 
 /* A move within the page (pushState, a #fragment) adds to the back/forward list without a load */
+static gboolean map_sealed(void);
+
 static void on_back_forward_changed(WebKitBackForwardList *list, WebKitBackForwardListItem *added, gpointer removed, gpointer data)
 {
     (void)list; (void)removed; (void)data;
     if (!added || browser.loading)
         return; /* a load's: its commit records it */
+    if (map_sealed())
+        return; /* a route web map --probe set off (history.pushState): not a page visited */
     const char *uri = webkit_back_forward_list_item_get_uri(added);
     Visit *last = browser.history->len ? g_ptr_array_index(browser.history, browser.history->len - 1) : NULL;
     if (last && !g_strcmp0(last->uri, uri))
@@ -3193,6 +3201,690 @@ static void cmd_links(Request *r)
                "  lines.push((text ? text.slice(0, 100) + '  ' : '') + a.href); }"
                "return lines.join('\\n');",
             NULL, reply_js_text);
+}
+
+/* ── web map: what the page can reach, listed with nothing sent ──────────────────────────────
+ * map.js reads the page: its links, its forms with the parameters each takes, its frames and
+ * hints, what it loaded (the developer tools' records when they are on). With --probe it also
+ * tries each thing on the page — clicks it, types into it, submits it, with its fields filled with
+ * marks of its own — while nothing can leave: the network is sealed (devtools.js probe*: WebKit's
+ * network process holds every request, CORS preflight and preconnect, and looks no name up: patch
+ * 0013's Seal) and every navigation is stopped here (map_navigation). What would have gone is
+ * recorded, where the marks went says which field fills which parameter. The page is discarded
+ * after (its process ended, no unload handler run): what its scripts kept back from the clicks
+ * (analytics, retries, error reports) can then never go out. What they changed in this browser's
+ * cookies and storage is put back. */
+
+struct MapRun {
+    Request *r;
+    char *options;              /* for map.js (JSON) */
+    char *file;                 /* -o FILE */
+    gboolean probe, keep_page, text_format;
+    int clicks, settle_ms;
+    double seconds;
+    gboolean installed;         /* map.js is in the page (globalThis.__wpeMap) */
+    gboolean sealed, restoring, discarding;
+    int step, candidates;
+    gint64 started, deadline, step_started, last_event, seal_deadline; /* ms since 1970 (JavaScript's Date.now) */
+    guint timer, js_timer;
+    const char *op;             /* the map.js call under way, and what it was given */
+    char *op_options, *op_data;
+    void (*then)(MapRun *m, char *text, const char *error);
+    GString *navigations, *dialogs; /* JSON objects, comma-separated */
+    GList *cookies;             /* SoupCookie: the browser's before the probe */
+    unsigned cookies_pending, cookies_put_back;
+    WebKitBackForwardListItem *item; /* the page's history entry before a step: another after it is history.pushState */
+    char *answer;               /* map.js's map */
+    char *stopped;              /* why the probe ended before it had tried everything */
+};
+
+#define MAP_JS_TIMEOUT_S 30     /* a map.js call the page does not answer (its scripts busy) */
+#define MAP_STEP_MAX_MS 3000    /* the longest a step waits for what its action set off */
+#define MAP_QUIET_MS 150        /* ... once nothing has come for this long */
+
+static gint64 wall_ms(void)
+{
+    return g_get_real_time() / 1000;
+}
+
+/* web map --probe has the network sealed now */
+static gboolean map_sealed(void)
+{
+    return browser.map && browser.map->sealed;
+}
+
+static void map_free(MapRun *m)
+{
+    if (m->timer)
+        g_source_remove(m->timer);
+    if (m->js_timer)
+        g_source_remove(m->js_timer);
+    if (browser.map == m)
+        browser.map = NULL;
+    if (m->r)
+        m->r->map = NULL;
+    g_free(m->options);
+    g_free(m->file);
+    g_free(m->op_options);
+    g_free(m->op_data);
+    g_string_free(m->navigations, TRUE);
+    g_string_free(m->dialogs, TRUE);
+    g_list_free_full(m->cookies, (GDestroyNotify)soup_cookie_free);
+    g_clear_object(&m->item);
+    g_free(m->answer);
+    g_free(m->stopped);
+    g_free(m);
+}
+
+static void map_reply(MapRun *m, int status, const char *text)
+{
+    Request *r = m->r;
+    map_free(m);
+    reply(r, status, text);
+}
+
+/* the map, printed or into -o FILE: map.js's "COUNT\tFORMAT\tSUMMARY\n" and the map */
+static void map_answer(MapRun *m, const char *answer)
+{
+    const char *newline = answer ? strchr(answer, '\n') : NULL;
+    if (!newline) {
+        map_reply(m, ST_FAILED, "map.js gave no map (gui logs NAME)\n");
+        return;
+    }
+    char *head = g_strndup(answer, newline - answer);
+    char **f = g_strsplit(head, "\t", 3);
+    const char *text = newline + 1;
+    GString *extra = g_string_new(NULL);
+    if (m->cookies_put_back)
+        g_string_append_printf(extra, "note: %u cookie%s the page's scripts changed in this browser %s put back\n", m->cookies_put_back,
+                               m->cookies_put_back == 1 ? "" : "s", m->cookies_put_back == 1 ? "was" : "were");
+    if (!m->file) {
+        /* the text map takes a last note; JSON and XML stay as they are */
+        char *all = g_strconcat(text, m->text_format ? extra->str : "", NULL);
+        map_reply(m, ST_OK, all);
+        g_free(all);
+    } else {
+        GError *error = NULL;
+        char *contents = g_strconcat(text, m->text_format ? extra->str : "", NULL);
+        if (!g_file_set_contents(m->file, contents, -1, &error)) {
+            char *why = g_strdup_printf("cannot write %s: %s\n", m->file, error->message);
+            g_error_free(error);
+            map_reply(m, ST_FAILED, why);
+            g_free(why);
+        } else {
+            char *said = g_strdup_printf("%s: %s entr%s as %s (%zu bytes): %s\n%s", m->file, f[0] ? f[0] : "?",
+                                         f[0] && !strcmp(f[0], "1") ? "y" : "ies", f[1] ? f[1] : "?", strlen(contents),
+                                         f[1] && f[2] ? f[2] : "", m->text_format ? "" : extra->str);
+            map_reply(m, ST_OK, said);
+            g_free(said);
+        }
+        g_free(contents);
+    }
+    g_string_free(extra, TRUE);
+    g_strfreev(f);
+    g_free(head);
+}
+
+static void map_abort(MapRun *m, const char *why, gboolean process_gone);
+
+static void map_js_done(Request *r, JSCValue *value, GError *error)
+{
+    MapRun *m = r->map;
+    if (!m)
+        return;
+    if (m->js_timer) {
+        g_source_remove(m->js_timer);
+        m->js_timer = 0;
+    }
+    void (*then)(MapRun *, char *, const char *) = m->then;
+    m->then = NULL;
+    if (error) {
+        char *why = g_strdup_printf("map.js %s: %s", m->op, error->message);
+        then(m, NULL, why);
+        g_free(why);
+        return;
+    }
+    char *text = value && jsc_value_is_string(value) ? jsc_value_to_string(value) : NULL;
+    if (text && !strcmp(text, "\001install") && m->installed) {
+        /* the page's document changed since map.js was put in it */
+        g_free(text);
+        then(m, NULL, "the page changed under the map (another document)");
+        return;
+    }
+    then(m, text, text ? NULL : "map.js gave nothing");
+    g_free(text);
+}
+
+static gboolean map_js_timed_out(gpointer data)
+{
+    MapRun *m = data;
+    m->js_timer = 0;
+    char *why = g_strdup_printf("the page did not answer map.js %s in %d s (its scripts busy)", m->op, MAP_JS_TIMEOUT_S);
+    map_abort(m, why, FALSE);
+    g_free(why);
+    return G_SOURCE_REMOVE;
+}
+
+/* map.js's OP(options, data): put in the page first if it is not there (each document its own) */
+static void map_call(MapRun *m, const char *op, const char *options, const char *data, void (*then)(MapRun *, char *, const char *))
+{
+    m->op = op;
+    m->then = then;
+    char *body = m->installed
+        ? g_strdup("const map = globalThis.__wpeMap; if (!map) return '\\u0001install'; return map[op](JSON.parse(options), data ? JSON.parse(data) : null);")
+        : g_strconcat("globalThis.__wpeMap = (", map_js, ")(); return globalThis.__wpeMap[op](JSON.parse(options), data ? JSON.parse(data) : null);", NULL);
+    m->installed = TRUE;
+    call_js(m->r, body, args_dict("op", g_variant_new_string(op), "options", g_variant_new_string(options ? options : "{}"),
+                                  "data", g_variant_new_string(data ? data : ""), NULL), map_js_done);
+    g_free(body);
+    m->js_timer = g_timeout_add_seconds(MAP_JS_TIMEOUT_S, map_js_timed_out, m);
+}
+
+static char *map_records(void)
+{
+    char *records = browser.devtools ? devtools_call("mapRecords", NULL, NULL) : NULL;
+    char *data = g_strdup_printf("{\"records\": %s}", records ? records : "[]");
+    g_free(records);
+    return data;
+}
+
+/* ── the static map ── */
+
+static void map_static_done(MapRun *m, char *text, const char *error)
+{
+    if (!text) {
+        char *why = g_strdup_printf("%s\n", error);
+        map_reply(m, ST_FAILED, why);
+        g_free(why);
+        return;
+    }
+    map_answer(m, text);
+}
+
+/* ── the probe ── */
+
+/* the network as it was: what waits fails, what was held for the probe is dropped (never sent) */
+static void map_unseal(MapRun *m)
+{
+    if (!m->sealed)
+        return;
+    m->sealed = FALSE;
+    g_free(devtools_call("probeEnd", NULL, NULL));
+    net_flush_outbox();
+    pauses_check();
+}
+
+static gboolean map_cookie_same(SoupCookie *a, SoupCookie *b)
+{
+    GDateTime *ea = soup_cookie_get_expires(a), *eb = soup_cookie_get_expires(b);
+    return !g_strcmp0(soup_cookie_get_value(a), soup_cookie_get_value(b)) && soup_cookie_get_secure(a) == soup_cookie_get_secure(b)
+        && soup_cookie_get_http_only(a) == soup_cookie_get_http_only(b) && soup_cookie_get_same_site_policy(a) == soup_cookie_get_same_site_policy(b)
+        && (!ea == !eb) && (!ea || g_date_time_compare(ea, eb) == 0);
+}
+
+static gboolean map_cookie_key(SoupCookie *a, SoupCookie *b)
+{
+    return !g_strcmp0(soup_cookie_get_name(a), soup_cookie_get_name(b)) && !g_strcmp0(soup_cookie_get_domain(a), soup_cookie_get_domain(b))
+        && !g_strcmp0(soup_cookie_get_path(a), soup_cookie_get_path(b));
+}
+
+static void map_done(MapRun *m)
+{
+    char *answer = g_steal_pointer(&m->answer);
+    map_answer(m, answer);
+    g_free(answer);
+}
+
+static void map_cookie_changed(GObject *source, GAsyncResult *result, gpointer data)
+{
+    MapRun *m = data;
+    GError *error = NULL;
+    /* add or delete: either finish takes the result */
+    if (!webkit_cookie_manager_add_cookie_finish(WEBKIT_COOKIE_MANAGER(source), result, &error))
+        g_clear_error(&error);
+    if (--m->cookies_pending == 0)
+        map_done(m);
+}
+
+static void map_cookie_deleted(GObject *source, GAsyncResult *result, gpointer data)
+{
+    MapRun *m = data;
+    GError *error = NULL;
+    if (!webkit_cookie_manager_delete_cookie_finish(WEBKIT_COOKIE_MANAGER(source), result, &error))
+        g_clear_error(&error);
+    if (--m->cookies_pending == 0)
+        map_done(m);
+}
+
+/* what the page's scripts changed in the cookies (document.cookie: nothing came from the site), put back */
+static void map_cookies_now(GObject *source, GAsyncResult *result, gpointer data)
+{
+    MapRun *m = data;
+    WebKitCookieManager *manager = WEBKIT_COOKIE_MANAGER(source);
+    GList *now = webkit_cookie_manager_get_all_cookies_finish(manager, result, NULL);
+    GList *add = NULL, *remove = NULL;
+    for (GList *l = now; l; l = l->next) {
+        GList *before = NULL;
+        for (GList *b = m->cookies; b && !before; b = b->next)
+            before = map_cookie_key(l->data, b->data) ? b : NULL;
+        if (!before)
+            remove = g_list_prepend(remove, l->data);
+        else if (!map_cookie_same(l->data, before->data))
+            add = g_list_prepend(add, before->data);
+    }
+    for (GList *b = m->cookies; b; b = b->next) {
+        gboolean there = FALSE;
+        for (GList *l = now; l && !there; l = l->next)
+            there = map_cookie_key(l->data, b->data);
+        if (!there)
+            add = g_list_prepend(add, b->data);
+    }
+    m->cookies_pending = 1; /* until all are asked for */
+    for (GList *l = remove; l; l = l->next, m->cookies_put_back++, m->cookies_pending++)
+        webkit_cookie_manager_delete_cookie(manager, l->data, NULL, map_cookie_deleted, m);
+    for (GList *l = add; l; l = l->next, m->cookies_put_back++, m->cookies_pending++)
+        webkit_cookie_manager_add_cookie(manager, l->data, NULL, map_cookie_changed, m);
+    g_list_free(add);
+    g_list_free(remove);
+    g_list_free_full(now, (GDestroyNotify)soup_cookie_free);
+    if (--m->cookies_pending == 0)
+        map_done(m);
+}
+
+static void map_put_back(MapRun *m)
+{
+    map_unseal(m);
+    webkit_cookie_manager_get_all_cookies(webkit_network_session_get_cookie_manager(browser.session), NULL, map_cookies_now, m);
+}
+
+static gboolean map_discarded(gpointer data)
+{
+    MapRun *m = data;
+    m->timer = 0;
+    map_put_back(m);
+    return G_SOURCE_REMOVE;
+}
+
+/* the page goes without running anything more (no unload handler): what its scripts kept back
+ * cannot go out later; what it had held at the network process is then dropped (map_put_back) */
+static gboolean map_discard(gpointer data)
+{
+    MapRun *m = data;
+    m->timer = 0;
+    m->discarding = TRUE;
+    webkit_web_view_terminate_web_process(browser.view);
+    m->timer = g_timeout_add(300, map_discarded, m);
+    return G_SOURCE_REMOVE;
+}
+
+static void map_finished(MapRun *m, char *text, const char *error)
+{
+    if (!text) {
+        map_abort(m, error, FALSE);
+        return;
+    }
+    m->answer = g_strdup(text);
+    if (m->keep_page)
+        map_put_back(m);
+    else
+        m->timer = g_timeout_add(250, map_discard, m); /* the storage put back reaches the network process first */
+}
+
+static void map_finish(MapRun *m, char *stopped)
+{
+    m->stopped = stopped;
+    char *items = devtools_call("probeItems", NULL, NULL);
+    GString *data = g_string_new("{\"items\": ");
+    g_string_append(data, items ? items : "{}");
+    g_string_append_printf(data, ", \"navigations\": [%s], \"dialogs\": [%s], \"elapsedMs\": %" G_GINT64_FORMAT ", \"keepPage\": %s, \"stopped\": ",
+                           m->navigations->str, m->dialogs->str, wall_ms() - m->started, m->keep_page ? "true" : "false");
+    json_string(data, m->stopped ? m->stopped : "");
+    g_string_append_c(data, '}');
+    map_call(m, "finish", m->options, data->str, map_finished);
+    g_string_free(data, TRUE);
+    g_free(items);
+}
+
+static void map_next(MapRun *m);
+
+static void map_after_done(MapRun *m, char *text, const char *error)
+{
+    if (!text) {
+        map_abort(m, error, FALSE);
+        return;
+    }
+    m->restoring = FALSE;
+    map_next(m);
+}
+
+/* a step waits for what its action set off: until nothing has come for a while (or long enough) */
+static gboolean map_settle(gpointer data)
+{
+    MapRun *m = data;
+    gint64 now = wall_ms();
+    char *state = devtools_call("probeState", NULL, NULL);
+    unsigned long long count = 0, last = 0;
+    if (state && sscanf(state, "%llu %llu", &count, &last) == 2 && (gint64)last > m->last_event)
+        m->last_event = (gint64)last;
+    g_free(state);
+    gint64 elapsed = now - m->step_started;
+    gint64 quiet = now - MAX(m->last_event, m->step_started);
+    if ((elapsed >= m->settle_ms && quiet >= MAP_QUIET_MS) || elapsed >= MAP_STEP_MAX_MS) {
+        m->timer = 0;
+        m->restoring = TRUE; /* its own way back (history.back) is let through */
+        WebKitBackForwardListItem *now = webkit_back_forward_list_get_current_item(webkit_web_view_get_back_forward_list(browser.view));
+        char *options = g_strdup_printf("{\"i\": %d, \"pushed\": %s}", m->step, now && now != m->item ? "true" : "false");
+        map_call(m, "after", options, NULL, map_after_done);
+        g_free(options);
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void map_clicked(MapRun *m, char *text, const char *error)
+{
+    if (!text) {
+        map_abort(m, error, FALSE);
+        return;
+    }
+    DEBUG("map: step %d: %s\n", m->step, text);
+    m->step_started = wall_ms();
+    m->timer = g_timeout_add(50, map_settle, m);
+}
+
+static void map_next(MapRun *m)
+{
+    m->step++;
+    if (m->step > m->candidates) {
+        m->step--;
+        map_finish(m, NULL);
+        return;
+    }
+    if (m->step > m->clicks || wall_ms() > m->deadline) {
+        char *why = m->step > m->clicks ? g_strdup_printf("stopped at --clicks %d", m->clicks)
+                                        : g_strdup_printf("stopped at --time %g", m->seconds);
+        m->step--;
+        map_finish(m, why);
+        return;
+    }
+    char *step = g_strdup_printf("%d", m->step);
+    g_free(devtools_call("probeStep", step, NULL));
+    g_free(step);
+    g_clear_object(&m->item);
+    WebKitBackForwardListItem *item = webkit_back_forward_list_get_current_item(webkit_web_view_get_back_forward_list(browser.view));
+    m->item = item ? g_object_ref(item) : NULL;
+    char *options = g_strdup_printf("{\"i\": %d}", m->step);
+    map_call(m, "click", options, NULL, map_clicked);
+    g_free(options);
+}
+
+/* what the page does by itself (timers, sockets) is seen before the first click: "background" */
+static gboolean map_baseline_over(gpointer data)
+{
+    MapRun *m = data;
+    m->timer = 0;
+    map_next(m);
+    return G_SOURCE_REMOVE;
+}
+
+static void map_prepared(MapRun *m, char *text, const char *error)
+{
+    if (!text) {
+        map_abort(m, error, FALSE);
+        return;
+    }
+    m->candidates = atoi(text);
+    DEBUG("map: %d things to try\n", m->candidates);
+    m->timer = g_timeout_add(MAX(m->settle_ms, 300), map_baseline_over, m);
+}
+
+static gboolean map_seal_wait(gpointer data)
+{
+    MapRun *m = data;
+    char *settled = devtools_call("netSettled", NULL, NULL);
+    gboolean ok = !g_strcmp0(settled, "1");
+    g_free(settled);
+    if (!ok && wall_ms() < m->seal_deadline)
+        return G_SOURCE_CONTINUE;
+    m->timer = 0;
+    if (!ok) {
+        m->sealed = TRUE; /* (asked for: undone) */
+        map_abort(m, "the network process did not take the seal: nothing was tried", FALSE);
+        return G_SOURCE_REMOVE;
+    }
+    char *data_json = map_records();
+    map_call(m, "prepare", m->options, data_json, map_prepared);
+    g_free(data_json);
+    return G_SOURCE_REMOVE;
+}
+
+static void map_cookies_saved(GObject *source, GAsyncResult *result, gpointer data)
+{
+    MapRun *m = data;
+    m->cookies = webkit_cookie_manager_get_all_cookies_finish(WEBKIT_COOKIE_MANAGER(source), result, NULL);
+    char *started = devtools_call("probeStart", NULL, NULL);
+    gboolean ok = started && started[0] == 'T';
+    g_free(started);
+    if (!ok) {
+        map_abort(m, "the network process is not connected: nothing was tried (its requests could not be held)", FALSE);
+        return;
+    }
+    m->sealed = TRUE;
+    net_flush_outbox();
+    m->seal_deadline = wall_ms() + 5000;
+    m->timer = g_timeout_add(20, map_seal_wait, m);
+}
+
+/* the probe failed half way: the network as it was; a page it touched is discarded all the same */
+static void map_abort(MapRun *m, const char *why, gboolean process_gone)
+{
+    if (m->timer) {
+        g_source_remove(m->timer);
+        m->timer = 0;
+    }
+    gboolean touched = m->step > 0 && !m->keep_page && !process_gone && !m->discarding;
+    if (touched) {
+        m->discarding = TRUE;
+        webkit_web_view_terminate_web_process(browser.view);
+    }
+    map_unseal(m);
+    char *text = g_strdup_printf("web map: %s%s\n", why, touched ? "; the page was discarded (what it set off cannot go out): web reload loads it again" : "");
+    g_printerr("wpe-browser: %s", text);
+    map_reply(m, ST_FAILED, text);
+    g_free(text);
+}
+
+static void map_probe(MapRun *m)
+{
+    const char *why = browser.map ? "a probe is under way already (web map --probe, one at a time)"
+                    : browser.loading ? "the page is still loading: web wait load, then web map --probe"
+                    : browser.intercepting ? "web intercept is on: web intercept off first (a probe holds every request itself)"
+                    : browser.net_fd < 0 ? "the network process is not connected: a probe could not keep the page's requests from going"
+                    : !devtools_load() ? "devtools.js did not start (gui logs NAME)" : NULL;
+    if (why) {
+        char *text = g_strdup_printf("web map: %s\n", why);
+        map_reply(m, ST_FAILED, text);
+        g_free(text);
+        return;
+    }
+    /* devtools.js loaded now: it learns of the network process (it was connected before) */
+    char *known = devtools_call("netKnown", NULL, NULL);
+    if (g_strcmp0(known, "1")) {
+        char *config = devtools_call("netConnected", NULL, NULL);
+        net_send(config);
+        g_free(config);
+    }
+    g_free(known);
+    browser.map = m;
+    m->started = wall_ms();
+    m->deadline = m->started + (gint64)(m->seconds * 1000);
+    webkit_cookie_manager_get_all_cookies(webkit_network_session_get_cookie_manager(browser.session), NULL, map_cookies_saved, m);
+}
+
+/* a navigation the probe set off, recorded (a new window: window.open, target=_blank) */
+static void map_record_navigation(MapRun *m, WebKitNavigationAction *action, gboolean new_window)
+{
+    WebKitNavigationType kind = webkit_navigation_action_get_navigation_type(action);
+    WebKitURIRequest *request = webkit_navigation_action_get_request(action);
+    static const char *const kinds[] = { "link-clicked", "form-submitted", "back-forward", "reload", "form-resubmitted", "other" };
+    GString *s = m->navigations;
+    if (s->len)
+        g_string_append(s, ", ");
+    g_string_append_printf(s, "{\"step\": %d, \"at\": %" G_GINT64_FORMAT ", \"uri\": ", m->step, wall_ms());
+    json_string(s, webkit_uri_request_get_uri(request));
+    g_string_append(s, ", \"method\": ");
+    json_string(s, webkit_uri_request_get_http_method(request) ? webkit_uri_request_get_http_method(request) : "GET");
+    g_string_append_printf(s, ", \"type\": \"%s\", \"userGesture\": %s, \"newWindow\": %s", kind <= WEBKIT_NAVIGATION_TYPE_OTHER ? kinds[kind] : "other",
+                           webkit_navigation_action_is_user_gesture(action) ? "true" : "false", new_window ? "true" : "false");
+    const char *frame = webkit_navigation_action_get_frame_name(action);
+    if (frame && *frame) {
+        g_string_append(s, ", \"frameName\": ");
+        json_string(s, frame);
+    }
+    g_string_append_c(s, '}');
+    m->last_event = wall_ms();
+    DEBUG("map: step %d: %s to %s stopped\n", m->step, new_window ? "a new window" : "navigation", webkit_uri_request_get_uri(request));
+}
+
+/* a navigation the probe set off: recorded, stopped (nothing loads) */
+static gboolean map_navigation(MapRun *m, WebKitPolicyDecision *decision, WebKitPolicyDecisionType type)
+{
+    WebKitNavigationAction *action = webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(decision));
+    if (m->restoring && webkit_navigation_action_get_navigation_type(action) == WEBKIT_NAVIGATION_TYPE_BACK_FORWARD)
+        return FALSE; /* the probe's own way back to the page's address (what it would load is held) */
+    map_record_navigation(m, action, type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION);
+    webkit_policy_decision_ignore(decision);
+    return TRUE;
+}
+
+/* map [--probe] [--json | --xml | --format F] [-o FILE] [--method M,...] [--kind K,...] [--same-origin]
+ *     [--no-resources] [--text TEXT] [--clicks N] [--time S] [--settle MS] [--similar N] [--risky] [--keep-page] */
+static void cmd_map(Request *r)
+{
+    const char *usage = "usage: web map [--probe] [--json | --xml] [-o FILE] [--method M[,M]] [--kind K[,K]] [--same-origin] "
+                        "[--no-resources] [--text TEXT] [--clicks N] [--time S] [--settle MS] [--similar N] [--risky] [--keep-page]\n";
+    MapRun *m = g_new0(MapRun, 1);
+    m->r = r;
+    r->map = m;
+    m->navigations = g_string_new(NULL);
+    m->dialogs = g_string_new(NULL);
+    m->clicks = 60;
+    m->seconds = 120;
+    m->settle_ms = 400;
+    int similar = 3;
+    const char *format = "text", *methods = NULL, *kinds = NULL, *text = NULL;
+    gboolean same_origin = FALSE, resources = TRUE, risky = FALSE;
+    char *bad = NULL;
+    for (int i = 1; i < r->argc && !bad; i++) {
+        const char *w = r->argv[i];
+        gboolean more = i + 1 < r->argc;
+        if (!strcmp(w, "--probe"))
+            m->probe = TRUE;
+        else if (!strcmp(w, "--json") || !strcmp(w, "--xml"))
+            format = w + 2;
+        else if (!strcmp(w, "--format") && more) {
+            format = r->argv[++i];
+            if (strcmp(format, "text") && strcmp(format, "json") && strcmp(format, "xml"))
+                bad = g_strdup_printf("--format is text, json or xml, not %s\n", format);
+        } else if ((!strcmp(w, "-o") || !strcmp(w, "--output")) && more)
+            m->file = g_strdup(r->argv[++i]);
+        else if (!strcmp(w, "--method") && more)
+            methods = r->argv[++i];
+        else if ((!strcmp(w, "--kind") || !strcmp(w, "--type")) && more)
+            kinds = r->argv[++i];
+        else if (!strcmp(w, "--text") && more)
+            text = r->argv[++i];
+        else if (!strcmp(w, "--same-origin"))
+            same_origin = TRUE;
+        else if (!strcmp(w, "--no-resources"))
+            resources = FALSE;
+        else if (!strcmp(w, "--risky"))
+            risky = TRUE;
+        else if (!strcmp(w, "--keep-page"))
+            m->keep_page = TRUE;
+        else if ((!strcmp(w, "--clicks") || !strcmp(w, "--similar") || !strcmp(w, "--settle") || !strcmp(w, "--time")) && more) {
+            char *end;
+            double v = g_ascii_strtod(r->argv[++i], &end);
+            if (*end || end == r->argv[i] || v <= 0)
+                bad = g_strdup_printf("%s takes a number above 0, not %s\n", w, r->argv[i]);
+            else if (!strcmp(w, "--clicks"))
+                m->clicks = (int)v;
+            else if (!strcmp(w, "--similar"))
+                similar = (int)v;
+            else if (!strcmp(w, "--settle"))
+                m->settle_ms = (int)v;
+            else
+                m->seconds = v;
+        } else
+            bad = g_strdup_printf("unknown word %s\n%s", w, usage);
+    }
+    if (bad) {
+        map_reply(m, ST_USAGE, bad);
+        g_free(bad);
+        return;
+    }
+    const char *uri = webkit_web_view_get_uri(browser.view);
+    if (!uri || !*uri || g_str_has_prefix(uri, "about:")) {
+        map_reply(m, ST_FAILED, "web map: no page (web open URL first)\n");
+        return;
+    }
+    m->text_format = !strcmp(format, "text");
+    /* the options map.js takes: kinds are categories (navigation, request, resource, other) or kinds */
+    GString *o = g_string_new("{\"format\": ");
+    json_string(o, format);
+    g_string_append_printf(o, ", \"sameOrigin\": %s, \"resources\": %s, \"risky\": %s, \"similar\": %d",
+                           same_origin ? "true" : "false", resources ? "true" : "false", risky ? "true" : "false", similar);
+    if (methods) {
+        char **list = g_strsplit(methods, ",", -1);
+        g_string_append(o, ", \"methods\": [");
+        for (char **l = list; *l; l++) {
+            char *up = g_ascii_strup(g_strstrip(*l), -1);
+            g_string_append(o, l == list ? "" : ", ");
+            json_string(o, up);
+            g_free(up);
+        }
+        g_string_append_c(o, ']');
+        g_strfreev(list);
+    }
+    if (kinds) {
+        static const char *const categories[] = { "navigation", "request", "resource", "other", NULL };
+        char **list = g_strsplit(kinds, ",", -1);
+        GString *cats = g_string_new(NULL), *ks = g_string_new(NULL);
+        for (char **l = list; *l; l++) {
+            char *k = g_ascii_strdown(g_strstrip(*l), -1);
+            size_t n = strlen(k);
+            if (n > 2 && k[n - 1] == 's')
+                k[n - 1] = 0; /* requests, links, forms: no kind ends so */
+            if (!strcmp(k, "api") || !strcmp(k, "xhr"))
+                g_string_append(ks, ks->len ? ", \"fetch\", \"xhr\", \"sync-xhr\"" : "\"fetch\", \"xhr\", \"sync-xhr\"");
+            else {
+                GString *to = g_strv_contains(categories, k) ? cats : ks;
+                g_string_append(to, to->len ? ", " : "");
+                json_string(to, k);
+            }
+            g_free(k);
+        }
+        if (cats->len)
+            g_string_append_printf(o, ", \"categories\": [%s]", cats->str);
+        if (ks->len)
+            g_string_append_printf(o, ", \"kinds\": [%s]", ks->str);
+        g_string_free(cats, TRUE);
+        g_string_free(ks, TRUE);
+        g_strfreev(list);
+    }
+    if (text) {
+        g_string_append(o, ", \"text\": ");
+        json_string(o, text);
+    }
+    g_string_append_c(o, '}');
+    m->options = g_string_free(o, FALSE);
+    if (!m->probe) {
+        char *data = map_records();
+        map_call(m, "static", m->options, data, map_static_done);
+        g_free(data);
+        return;
+    }
+    map_probe(m);
 }
 
 /* ── screenshots of the actions (--screenshot FILE) ─────────────────────────────────────────
@@ -5767,9 +6459,16 @@ static void run_request(Request *r)
     }
     /* web intercept: a synchronous request of the page is paused, so the page's main thread waits for
      * it: what needs the page would wait as long. It ends at once, the paused ones listed (exit 6). */
-    static const char *const page_commands[] = { "open", "goto", "back", "forward", "reload", "wait", "read", "text", "html", "links",
+    static const char *const page_commands[] = { "open", "goto", "back", "forward", "reload", "wait", "read", "text", "html", "links", "map",
                                                  "eval", "run", "click", "dblclick", "rightclick", "hover", "type", "select", "key", "press",
                                                  "scroll", "search", "challenge", NULL };
+    /* web map --probe: the page is being tried with its network sealed; what acts on it or loads waits */
+    static const char *const probe_blocks[] = { "map", "stop", "resize", "set", "ua", "user-agent", "identity", "lang", "languages", "header",
+                                               "headers", "inject", "proxy", "cookie", "cookies", "devtools", "intercept", "tz", "timezone", NULL };
+    if (browser.map && (g_strv_contains(page_commands, cmd) || g_strv_contains(probe_blocks, cmd))) {
+        reply(r, ST_FAILED, "web map --probe is trying the page (its network sealed): this waits until it ends\n");
+        return;
+    }
     if (browser.blocking_count && g_strv_contains(page_commands, cmd)) {
         char *list = devtools_call("pausedList", "paused: ", NULL);
         replyf(r, ST_PAUSED, "%sthe page waits for a synchronous request that is paused (its main thread is stopped): "
@@ -5840,6 +6539,8 @@ static void run_request(Request *r)
         cmd_html(r);
     else if (!strcmp(cmd, "links"))
         cmd_links(r);
+    else if (!strcmp(cmd, "map"))
+        cmd_map(r);
     else if (!strcmp(cmd, "click") || !strcmp(cmd, "dblclick") || !strcmp(cmd, "rightclick") || !strcmp(cmd, "hover")
              || !strcmp(cmd, "type") || !strcmp(cmd, "select"))
         cmd_target(r);
@@ -5982,6 +6683,11 @@ static gboolean start_control_socket(GError **error)
 static WebKitWebView *on_create(WebKitWebView *view, WebKitNavigationAction *action, gpointer data)
 {
     (void)data;
+    /* web map --probe: a window the page would open (window.open), recorded; none opens */
+    if (browser.map && browser.map->sealed) {
+        map_record_navigation(browser.map, action, TRUE);
+        return NULL;
+    }
     /* one page: what would open a window opens here */
     webkit_web_view_load_request(view, webkit_navigation_action_get_request(action));
     return NULL;
@@ -5995,6 +6701,14 @@ static gboolean on_script_dialog(WebKitWebView *view, WebKitScriptDialog *dialog
     g_free(browser.last_dialog);
     browser.last_dialog = g_strdup_printf("%s: %s", type < 4 ? kinds[type] : "dialog", webkit_script_dialog_get_message(dialog));
     g_print("wpe-browser: %s\n", browser.last_dialog);
+    if (browser.map && browser.map->sealed) {
+        MapRun *m = browser.map;
+        GString *s = m->dialogs;
+        g_string_append_printf(s, "%s{\"step\": %d, \"kind\": \"%s\", \"message\": ", s->len ? ", " : "", m->step, type < 4 ? kinds[type] : "dialog");
+        json_string(s, webkit_script_dialog_get_message(dialog));
+        g_string_append_c(s, '}');
+        m->last_event = wall_ms();
+    }
     /* nobody is there to answer: accept (confirm: OK, prompt: its default, leave the page) */
     if (type == WEBKIT_SCRIPT_DIALOG_CONFIRM || type == WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM)
         webkit_script_dialog_confirm_set_confirmed(dialog, TRUE);
@@ -6024,22 +6738,34 @@ static void on_title(WebKitWebView *view, GParamSpec *spec, gpointer data)
 static void on_web_process_terminated(WebKitWebView *view, WebKitWebProcessTerminationReason reason, gpointer data)
 {
     (void)data;
-    browser.web_process_crashes++;
+    gboolean discarded = browser.map && browser.map->discarding;
+    if (!discarded)
+        browser.web_process_crashes++;
     g_free(browser.last_load_error);
-    browser.last_load_error = g_strdup_printf("the page's process ended (%s); `web reload` loads it again",
-                                              reason == WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT ? "out of memory" : "crashed");
+    browser.last_load_error = discarded
+        ? g_strdup("the page was discarded after web map --probe (so that nothing its scripts kept back from the probe can go out); "
+                   "`web reload` loads it again")
+        : g_strdup_printf("the page's process ended (%s); `web reload` loads it again",
+                          reason == WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT ? "out of memory" : "crashed");
     g_printerr("wpe-browser: %s\n", browser.last_load_error);
     browser.loading = FALSE;
     browser.load_generation++;  /* ends every wait, whenever it began */
     browser.devtools_reconnect = browser.inspector != NULL;
     finish_load_waiters(ST_FAILED, browser.last_load_error);
     start_serving();
+    /* a probe whose page ended under it (not by its own hand) */
+    if (browser.map && !discarded)
+        map_abort(browser.map, "the page's process ended during the probe", TRUE);
     (void)view;
 }
 
 static gboolean on_decide_policy(WebKitWebView *view, WebKitPolicyDecision *decision, WebKitPolicyDecisionType type, gpointer data)
 {
     (void)view; (void)data;
+    /* web map --probe: where the page would go is recorded, and it goes nowhere */
+    if (browser.map && browser.map->sealed
+        && (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION || type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION))
+        return map_navigation(browser.map, decision, type);
     if (type != WEBKIT_POLICY_DECISION_TYPE_RESPONSE)
         return FALSE;
     WebKitResponsePolicyDecision *response = WEBKIT_RESPONSE_POLICY_DECISION(decision);

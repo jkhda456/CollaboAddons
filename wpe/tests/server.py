@@ -14,6 +14,8 @@
     /api/auth     401, a user and password wanted (Basic)
     /api/seen     what the server received (path, method, x-agent, body), in order; ?clear=1 forgets
                   (what web intercept held must not be there until sent; dropped: never)
+    /api/hits     every request that reached the server (any path, any method, WebSocket handshakes),
+                  but this one, in order; ?clear=1 forgets (web map: nothing may come)
 
     server.py PORT [TLS_PORT]   (TLS_PORT: the same over HTTPS, a certificate of certs/ca.pem)
 """
@@ -29,6 +31,7 @@ import zlib
 SITE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "site")
 SEEN = []          # what came to the logged paths
 SEEN_LOCK = threading.Lock()
+HITS = []          # every request that came (/api/hits)
 LOGGED = ("/api/sync", "/api/beacon", "/api/any", "/redirect2", "/api/data", "/ws2")
 
 
@@ -39,6 +42,13 @@ def seen(handler, body=b""):
     with SEEN_LOCK:
         SEEN.append({"path": handler.path, "method": handler.command, "x-agent": handler.headers.get("X-Agent", ""),
                      "body": body.decode("utf-8", "replace")})
+
+
+def hit(handler):
+    if handler.path.split("?")[0] == "/api/hits":
+        return
+    with SEEN_LOCK:
+        HITS.append({"path": handler.path, "method": handler.command, "host": handler.headers.get("Host", "")})
 
 
 def png_pixel():
@@ -69,6 +79,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         seen(self)
+        hit(self)
+        if path == "/api/hits":
+            with SEEN_LOCK:
+                body = list(HITS)
+                if "clear=1" in self.path:
+                    HITS.clear()
+            return self.answer(200, body)
         if path == "/api/seen":
             with SEEN_LOCK:
                 body = list(SEEN)
@@ -102,6 +119,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length)
         seen(self, body)
+        hit(self)
         path = self.path.split("?")[0]
         if path == "/api/beacon":
             return self.answer(204, b"", "text/plain")
@@ -111,6 +129,24 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path != "/api/echo":
             return self.answer(404, {"error": "no such thing"})
         self.answer(200, {"body": json.loads(body or b"null"), "headers": {k.lower(): v for k, v in self.headers.items()}})
+
+    def do_OPTIONS(self):  # a CORS preflight: allowed
+        hit(self)
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", self.headers.get("Origin", "*"))
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH")
+        self.send_header("Access-Control-Allow-Headers", self.headers.get("Access-Control-Request-Headers", "*"))
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def other_method(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length)
+        hit(self)
+        self.answer(200, {"method": self.command, "got": body.decode("utf-8", "replace")},
+                    headers=[("Access-Control-Allow-Origin", self.headers.get("Origin", "*"))])
+
+    do_PUT = do_DELETE = do_PATCH = other_method
 
     def frame(self, opcode, data):
         n = len(data)

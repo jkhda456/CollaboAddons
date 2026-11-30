@@ -1,77 +1,89 @@
-web --agent-help: the sandbox's web browser (WPE WebKit), driven from the shell, explained for an
-LLM agent: how it works, every command with its output, real examples, pitfalls, recipes.
+web --agent-help: the sandbox's web browser (WebKit, Safari's engine), driven from the shell.
+This is the short guide. `web --agent-help TOPIC` gives one topic (real output, every option,
+pitfalls; its first letters do: net, inter), `web --agent-help all` everything, `web help` the
+reference of every command.
 
-  web --agent-help              this whole guide
-  web --agent-help TOPIC...     only those parts (a topic's first letters do: net, inter)
-  web --agent-help topics       the topics
-  web help                      the short reference of every command and option
-
-Topics
-  start       how the browser works, the loop every task follows, a first session
-  read        reading a page: read (numbered [N] elements), text, links, html, info, history
-  act         click, type, key, select, hover, scroll: targets, outputs, what each waits for
-  wait        loads and waits: open, back, reload, wait text|selector|gone|load, slow pages
-  screenshot  pictures: web screenshot, --screenshot on an action, when each is taken
-  js          JavaScript in the page: eval (an expression), run (a file or stdin, await, args)
-  identity    who the browser says it is: user agent, machine, languages, time zone, human
-              input; headers, cookies, injected scripts, settings
-  challenge   robot checks and captchas (Cloudflare, Turnstile, reCAPTCHA...), web search
-  network     developer tools: requests, details, bodies, search, HAR files, export as curl...
-  intercept   pause the page's requests: show, send changed, drop, answer with a mock
-  browsers    several browsers (-n NAME), start options, environment, logs, closing
-  proxy       a browser's requests through a proxy (HTTP, SOCKS; credentials; a TLS-reading
-              proxy's certificate authority)
-  errors      exit statuses, error messages and what to do about each
-  recipes     whole tasks: log in, search, fill a form, scrape, find and replay an API, mock...
+A session (real output)
+  $ web open https://the-internet.herokuapp.com/login
+  https://the-internet.herokuapp.com/login       <- the final address, then the title
+  The Internet
+  $ web read                                     # the page as text; links, buttons, fields: [N]
+  The Internet
+  https://the-internet.herokuapp.com/login
+  ## Login Page
+  ...
+  Username
+  [1] input text username:
+  Password
+  [2] input password password:
+  [3] button: Login
+  $ web type tomsmith 1                          # into [1]
+  typed 8 characters into {"x":263,"y":350,"tag":"input",...}
+  $ web type 'SuperSecretPassword!' 2
+  $ web click Login                              # [N], a CSS selector, or the visible text
+  clicked {"x":110,"y":473,"box":[28,443,164,59],"tag":"button","text":"Login",...}
+  https://the-internet.herokuapp.com/secure      <- it waited for the page the click loaded
+  The Internet
+  $ web wait text 'Secure Area' 10               # check it worked (exit 3 if not within 10 s)
+  found
+  ...
 
 The rules that matter most
-  1. One browser keeps running between commands: the page, cookies and history stay. Each `web`
-     command acts on it and prints a short answer. Run commands one at a time.
-  2. Look before you act: `web read` prints the page with every link, button and field numbered
-     [N]. Act with those numbers: `web click 7`, `web type 'text' 3`.
-  3. The numbers exist only after a `web read` of the current page: `web open` then `web click 1`
-     fails ("nothing matches"). After a click that loads another page or changes the page,
-     `web read` again before using a number.
-  4. `web type` adds to what a field holds; it does not clear it. To replace:
-     `web click N; web key ctrl+a; web type 'new text'`.
-  5. Check the result of every action that matters: `web read`, `web eval`, `web wait text`, or a
-     picture (`--screenshot FILE`). The exit status says the command ran, not that the site
-     did what you wanted (a 404 page loads with exit 0).
-  6. Pages built by JavaScript fill in after `open` returns: `web wait text 'X'` or
-     `web wait selector CSS` before reading them.
-  7. Quote every argument with single quotes; give JavaScript with quotes in it through stdin:
+  1. One browser keeps running between commands: the page, cookies and history stay. Run
+     commands one at a time.
+  2. The numbers exist only after a `web read` of the current page: read again after a click
+     that changes or loads a page (an old number may hit something else).
+  3. `web type` adds to what a field holds. To replace it:
+     `web click N; web key ctrl+a; web type 'new'`.
+  4. Exit 0 says the command ran, not that the site did what you wanted (a 404 page loads with
+     exit 0): check with `web read`, `web wait text`, `web eval` or `--screenshot FILE`.
+  5. Pages built by JavaScript fill in after `open`: `web wait text 'X'` / `web wait selector CSS`.
+  6. Single-quote every argument; JavaScript with quotes in it goes through stdin:
      `web run - <<'EOF' ... EOF`.
-  8. Exit statuses: 0 done, 1 failed, 2 usage, 3 timed out, 4 not found, 5 no browser,
-     6 requests paused for you (web intercept), 7 not supported (web --capabilities). Messages
-     go to stderr.
-  9. To search the web, `web search 'WORDS'` (it moves on from an engine that shows a robot check).
-     When a page answers with a check (`web open` ends with a `challenge:` line), run
-     `web challenge solve` before anything else; a picture puzzle it leaves to you (exit 1).
+  7. A robot check: `web open` ends with a `challenge:` line, then `web challenge solve` first.
 
-## start: how the browser works, the loop, a first session
+Commands by topic (web --agent-help TOPIC for each)
+  start       how the browser works: one tab, dialogs, downloads, slow scripts, habits
+  read        web read [MAX]    web text    web links    web html [CSS]    web info    web history
+              web read > /tmp/p.txt; grep -n Price /tmp/p.txt          (a big page; MAX: 40000)
+  act         web click N|TEXT|CSS|X Y    web type 'TEXT' [N]    web key Enter|Tab|ctrl+a
+              web select N 'Option'    web hover N    web scroll down [N]|bottom
+  wait        web open URL [S]    web back|forward|reload
+              web wait text 'X' | selector CSS | gone CSS | load [S]
+  screenshot  web screenshot [FILE]    web click N --screenshot FILE (marks where it went)
+  js          web eval 'document.title'    web run - ARG <<'EOF' (await, return {...}, args[0]) EOF
+  identity    web identity    web ua iphone    web tz auto    web lang ko-KR,en
+              web header set NAME VALUE --host HOST    web cookie set 'a=1'    web inject add FILE
+  challenge   web challenge solve    web search 'words' (DuckDuckGo, else Bing, Google, Brave)
+  network     web devtools on; (act); web network --type fetch; web network show|body|export N
+  intercept   web intercept on TEXT; (exit 6: paused); web intercept send|drop|respond N; ... off
+  map         web map [--json|--xml] [-o FILE]: links, forms with their parameters, nothing sent
+              web map --probe: tries every button with the network sealed, lists what would go
+  browsers    web -n NAME ...    web list    web close    web logs    web resize 390x844
+  proxy       web proxy socks5://HOST:PORT | off    web proxy ca FILE
+  errors      exit statuses, messages and what to do
+  recipes     whole tasks: search, forms, scraping, paging, infinite scroll, APIs, mocks, downloads
 
-The browser is WebKit (Safari's engine) running in the sandbox: pages run HTML, CSS, JavaScript,
-cookies, storage, forms, redirects and HTTPS as in a desktop browser. `web` is a small command
-that talks to it. The first `web` command starts the browser (its first start on a computer
-compiles it: about 20 s, said on stderr); later ones reuse it. It runs until `web close`.
+Exit statuses: 0 done, 1 failed, 2 usage, 3 timed out, 4 not found (no element, no match),
+5 no browser, 6 requests paused for you (web intercept), 7 not supported. Messages: stderr.
 
-There is one page (one tab) per browser. Popups and target=_blank links open in the same page.
-Dialogs (alert, confirm, prompt) are accepted at once; `web info` shows the last one. Permission
-requests (location, camera, notifications) are denied. Downloads go to ~/Downloads.
+## start: how the browser works, habits
 
-The loop of every task:
-  1. go:     web open URL                  (prints the final address and the title)
-  2. look:   web read                      (the page as text, interactive elements [N])
-  3. act:    web click N | web type 'TEXT' N | web key Enter | web select N 'VALUE'
-  4. check:  web read / web wait text 'X' / web eval 'JS' / --screenshot FILE
-  5. repeat from 2 (the numbers changed if the page did)
-
-A first session (real output):
+WebKit in the sandbox: HTML, CSS, JavaScript, cookies, storage, forms, redirects and HTTPS as in a
+desktop browser. The first `web` command starts it (its very first start on a computer compiles
+it: about 20 s, said on stderr); later ones reuse it until `web close`.
+  - One page (one tab) per browser: popups and target=_blank links open in it.
+  - Dialogs (alert, confirm, prompt) are accepted at once; `web info` shows the last one.
+    Permission requests (location, camera, notifications) are denied.
+  - Downloads go to ~/Downloads (the click says "Frame load interrupted": recipes).
+  - JavaScript is interpreted (no JIT): script-heavy sites are slower than on a desktop, so
+    give them time (`web open URL 120`).
+  - `web open` takes a full URL, a bare host (https:// is added), localhost (http://), an
+    absolute path (file://), or words (a DuckDuckGo search).
 
   $ web open example.com
   https://example.com/
   Example Domain
-
   $ web read
   Example Domain
   https://example.com/
@@ -79,118 +91,53 @@ A first session (real output):
   This domain is for use in documentation examples without needing permission. ...
   [1]Learn more <https://iana.org/help/example-domains>
 
-Logging in (real output, https://the-internet.herokuapp.com/login, a public test site):
-
-  $ web open https://the-internet.herokuapp.com/login
-  https://the-internet.herokuapp.com/login
-  The Internet
-  $ web read
-  The Internet
-  https://the-internet.herokuapp.com/login
-
-  ## Login Page
-  ...
-  Username
-  [1] input text username:
-
-  Password
-  [2] input password password:
-
-  [3] button: Login
-  ...
-  $ web type tomsmith 1
-  typed 8 characters into {"x":263,"y":350,"box":[28,334,469,32],"tag":"input","text":"",...}
-  $ web type 'SuperSecretPassword!' 2
-  typed 20 characters into {...}
-  $ web click Login
-  clicked {"x":110,"y":473,"box":[28,443,164,59],"tag":"button","text":"Login",...}
-  https://the-internet.herokuapp.com/secure
-  The Internet
-  $ web wait text 'Secure Area' 10 && echo logged-in
-  found
-  https://the-internet.herokuapp.com/secure
-  The Internet
-  logged-in
-  $ web read 600
-  ...
-   You logged into a secure area!  [1]×
-
-  ## Secure Area
-
-Good habits
-  - Read before acting; act by [N]; read again after the page changes.
-  - Big pages: `web read > /tmp/page.txt` then grep it, or `web read 8000` (the first 8000
-    characters). The default is 40000.
-  - Prefer [N] over text: a text target takes the first link or button whose text matches, and
-    pages repeat texts ("More", "Next", "Delete").
-  - When a step does not do what you expected, look: `web --screenshot` on the action, or
-    `web screenshot` and view the PNG, then `web logs` for the page's JavaScript errors.
-  - Address bar input: `web open` takes a full URL, a bare host (https:// is added), localhost
-    (http://), an absolute path (file://), or words (a DuckDuckGo search).
+Habits
+  - Read, act by [N], read again after the page changes.
+  - Prefer [N] over text: a text target takes the first match, and pages repeat texts ("More",
+    "Next", "Delete").
+  - A step did not do what you expected: `--screenshot FILE` on it and look, then `web logs`
+    for the page's JavaScript errors.
 
 ## read: reading a page
 
-  web read [MAX] [--all]   the page as text in reading order, every visible link, button and field
-                           numbered [N]; MAX characters (40000), --all: hidden elements too
-  web text                 the page's visible text only (innerText), no numbers
-  web links                every link: its text, two spaces, its address (one per line)
-  web html [CSS]           the HTML of the page, or of the first element CSS matches
-  web info                 address, title, loading, back/forward, size, user agent, devtools,
-                           the last load error, the last dialog
-  web url | web title      just the address or the title
-  web history [N | --all] [TEXT]   pages visited (the last 30), with time; TEXT filters
-  web history clear        forget them
-
-How `web read` writes a page
-  first line: the title; second: the address; then the page:
-  # Heading, ## Subheading      headings (h1..h6)
-  - item                        list items
-  [N]Link text <URL>            a link; (link) when it has no text
-  [N] button: Text              a button, or an element with a role: [N] tab: Settings
-  [N] input text NAME "placeholder": VALUE    a field: its type, name (or id), placeholder, value
-  [N] input password password: ********       a password field (its value never shown)
-  [N] select NAME: *chosen | other | other    a <select>: its options, * on the chosen one
-  [N] radio NAME (checked): Label             a radio or checkbox; (checked) when it is
-  [N] checkbox NAME: Label
-  [N] textbox NAME: TEXT                      a <textarea> or an editable element
-  [image: alt text]            an image with alt text
-  a | b | c                     table cells of a row
-  [... cut at 40000 characters: ...]          the page was longer than MAX
-
-  The numbers are put on the elements by this read (and removed by the next one). They cover
-  the whole document, not only what is on screen. Content inside <iframe>s, <canvas> and <svg>
-  is not in the read: look at a picture and use `web click X Y` there.
-
-Real output (https://httpbin.org/forms/post):
-
-  $ web read
-
-  https://httpbin.org/forms/post
-
+  $ web read                                   (https://httpbin.org/forms/post)
+                                               <- line 1: the title (this page has none)
+  https://httpbin.org/forms/post               <- line 2: the address, then the page
   Customer name:  [1] input text custname:
-
   Telephone:  [2] input tel custtel:
   ...
   [4] radio size: Small Small
-
   [5] radio size: Medium Medium
   ...
   [7] checkbox topping: Bacon Bacon
   ...
   Delivery instructions:  [12] textbox comments:
-
   [13] button: Submit order
-
-  (The empty first line is the page's title: this page has none.)
-
   $ web click Medium; web click 7; web read | grep checked
-  ...
   [5] radio size (checked): Medium Medium
   [7] checkbox topping (checked): Bacon Bacon
 
+How a read writes the page
+  # Heading   ## Sub     - list item     a | b | c (a table row)     [image: alt text]
+  [N]Link text <URL>                          a link; (link) when it has no text
+  [N] button: Text   [N] tab: Settings        a button, or an element with a role
+  [N] input TYPE NAME "placeholder": VALUE    a field (NAME: its name or id)
+  [N] input password password: ********       a password's value is never shown
+  [N] select NAME: *chosen | other            * on the chosen option
+  [N] radio NAME (checked): Label             a radio or checkbox
+  [N] textbox NAME: TEXT                      a <textarea> or an editable element
+  [... cut at 40000 characters: ...]          longer than MAX (web read MAX; --all: hidden too)
+The numbers cover the whole document, not only the screen, and last until the next read.
+Not in a read: what is inside <iframe>, <canvas>, <svg>: take a picture, `web click X Y`.
+
+Other ways to read
+  $ web links                                 # text, two spaces, address
+  Second page  http://127.0.0.1:8000/second.html
+  $ web html '#out'                           # the HTML of the page, or of the first match
+  <p id="out">hello Choi / b</p>
   $ web info
   url: http://127.0.0.1:8000/index.html
-  title: WPE 시험 페이지 (200000)
+  title: ...
   loading: no (100%)
   back: yes
   forward: no
@@ -198,242 +145,123 @@ Real output (https://httpbin.org/forms/post):
   user agent: default
   devtools: off
   last dialog: confirm: Sure?
-
-  $ web links
-  Second page  http://127.0.0.1:8000/second.html
-  nowhere  https://example.invalid/
-
-  $ web html '#out'
-  <p id="out">hello Choi / b</p>
-
-  $ web history 3
-      1  2026-10-19 09:03:12  WPE 시험 페이지 (200000)  <http://127.0.0.1:8000/index.html>
-      2  2026-10-19 09:03:19  Second  <http://127.0.0.1:8000/second.html>
-      3  2026-10-19 09:03:19  WPE 시험 페이지 (200000)  <http://127.0.0.1:8000/index.html>
-
-Tips
-  - Search a long page: `web read > /tmp/p.txt; grep -n 'Price' /tmp/p.txt`.
-  - Exact values (prices, ids, attributes): `web eval` with a selector is more precise than
-    reading (see: web --agent-help js).
-  - The history keeps every page visited across restarts of the browser (not with --ephemeral).
+  $ web history 3 [TEXT]                      # pages visited, with times (kept across restarts)
+      1  2026-10-19 09:03:12  Second  <http://127.0.0.1:8000/second.html>
+  web text (visible text, no numbers)   web url   web title   web history --all | clear
+Exact values (prices, ids, attributes): `web eval` with a selector is more precise (topic js).
 
 ## act: click, type, key, select, hover, scroll
 
-TARGET (for click, dblclick, rightclick, hover, type, select) is, tried in this order:
-  1. a number N from the latest `web read` of this page
-  2. a CSS selector: the first element it matches ('#login', 'input[name=q]', 'form button')
-  3. the visible text of a link, button, label, tab, menu item, summary or option: the first
-     whose whole text is it (any case, spaces collapsed), else the first that contains it
-  The element is scrolled to the middle of the view and clicked at a point where it is on top
-  (with humanize on, the default: a point near its middle, not the exact center, reached by the
-  pointer's path from where it was, the button held a tenth of a second; keys come at a typing
-  pace). Nothing found: exit 4, "nothing matches ...".
-
-  Pitfalls of targets
-  - A number from an older read (another page, or before the page changed) is gone: it is then
-    tried as text, and may hit an element whose text merely contains it ("16" in "Page 16").
-  - A text that is also a tag name ("button", "form", "header", "nav", "a", "label") is taken as
-    a CSS selector. Use [N] or a selector then.
-  - Clicking a label focuses or checks its field: `web click 'Medium'` checks that radio.
-
-  web click TARGET | X Y      click (left button). Waits for a page the click loads (up to 30 s);
-                              without a load within 0.8 s it answers at once
-  web dblclick TARGET | X Y   double click        web rightclick TARGET | X Y   context click
-  web hover TARGET | X Y      move the pointer there (menus that open on hover)
-  web type TEXT [TARGET]      click TARGET, then type TEXT as key presses, one per character (any
-                              language: 한국어 too). No TARGET: into what has the focus.
-                              Does NOT clear the field and does not wait for a load
-  web key KEY...              press keys in order; waits for a page they load (Enter in a form)
-  web select TARGET VALUE     choose an option of a <select> by its value or its text (any case;
-                              else the first option whose text contains VALUE)
-  web scroll [down|up|left|right [N]] | top | bottom    N wheel notches (3) at the middle of
-                              the view; top/bottom: the page's start/end
-
-  X Y are view pixels (the picture's pixels at the default size 1024x768): read them off a
-  screenshot. Every action can take --screenshot FILE (web --agent-help screenshot).
-
-KEY names: Enter, Tab, Escape (Esc), Backspace, Delete, Insert, Home, End, PageUp, PageDown,
-  ArrowLeft/Right/Up/Down (Left, Right, Up, Down), Space, F1..F12, a single character ('a',
-  'A', '/', '?'); combinations with ctrl+, shift+, alt+, meta+: ctrl+a, ctrl+Enter, shift+Tab.
-  An unknown name: exit 2, "unknown key".
-
-What each prints (real output)
-
   $ web click Login
   clicked {"x":110,"y":473,"box":[28,443,164,59],"tag":"button","text":"Login","editable":false,"select":false}
-  https://the-internet.herokuapp.com/secure        <- the address and title after the click
-  The Internet
-
-  The JSON says what was clicked: the point, the box [left, top, width, height], the tag, its
-  text, href for a link, editable for a field. Check that it is what you meant.
-
-  $ web click 640 220
-  clicked (640, 220)
-  ...
-
-  $ web type 'Claude 한글' '#name'
-  typed 9 characters into {"x":182,"y":196,"box":[76,184,212,25],"tag":"input","text":"your name",...}
-
+  https://the-internet.herokuapp.com/secure    <- the page the click loaded (it waits up to 30 s;
+  The Internet                                    without a load within 0.8 s it answers at once)
+  $ web type 'Claude 한글' '#name'              # key presses, one per character, any language
+  typed 9 characters into {"x":182,"y":196,"box":[76,184,212,25],"tag":"input",...}
+  $ web type Kim '#name'; web type Lee '#name'  # type ADDS to the field: it holds KimLee
+  $ web click '#name'; web key ctrl+a; web type Park       # replaces it: Park
+  $ web click '#name'; web key ctrl+a Backspace            # empties it
+  $ web key Enter                               # in a field: submits its form, waits for the page
   $ web key Tab shift+Tab ctrl+a
   pressed 3 keys
-  http://127.0.0.1:8000/index.html
-  WPE 시험 페이지 (200000)
-
-  $ web select '#color' green
+  $ web select '#color' green                   # an option by its value or text
   selected green
-
-  $ web hover 'Second page'
+  $ web hover 'Second page'                     # menus that open on hover
   hovering {"x":76,"y":238,"box":[24,228,104,19],"tag":"a","text":"Second page",...}
-
   $ web scroll down
   scrolled down 3
-
+  $ web click 640 220                           # view pixels, read off a screenshot (1024x768)
+  clicked (640, 220)
   $ web click 'No such thing'
   nothing matches "No such thing" (a number from `web read`, a CSS selector or a link's or button's text)
   (exit 4)
 
-Typing into a field that has text: type adds to it (real):
-  $ web type Kim '#name'; web type Lee '#name'; web eval 'document.querySelector("#name").value'
-  ...
-  KimLee
-  To replace the text, select it first:
-  $ web click '#name'; web key ctrl+a; web type Park       -> Park
-  To empty it:  web click '#name'; web key ctrl+a Backspace
+The JSON says what was hit (the point, the box [left, top, width, height], tag, text, href for a
+link, editable for a field): check that it is what you meant.
 
-Submitting: `web key Enter` in a field submits its form as a person would; `web click` on the
-submit button does too. Both wait for the page that loads.
+TARGET is tried in order: a number [N] from the latest read of this page, a CSS selector, the
+visible text of a link, button, label, tab, menu item, summary or option (the whole text first,
+then one that contains it; any case).
+  - A number from an older read is gone and tried as text: "16" may hit "Page 16".
+  - A text that is also a tag name (button, form, header, nav, a, label) is taken as CSS: use [N].
+  - Clicking a label checks its radio or checkbox; a checkbox clicked again unchecks.
+  - type without TARGET types into what has the focus; type does not wait for a load.
 
-Checkboxes and radios: `web click N` (or the label's text) checks; a checkbox clicked again
-unchecks. `web read` marks them "(checked)".
-
-Scrolling: the wheel goes to the middle of the view, so a scrollable panel there scrolls instead
-of the page. To scroll an element: `web eval 'document.querySelector(".list").scrollTop += 600'`.
-A page that loads more as you scroll: scroll, then `web wait` for the new content (recipes).
+  web click | dblclick | rightclick | hover TARGET | X Y        web type TEXT [TARGET]
+  web select TARGET VALUE      web scroll [down|up|left|right [N]] | top | bottom
+  web key KEY...  Enter Tab Escape Backspace Delete Insert Home End PageUp PageDown ArrowUp
+                  (Up, Down, Left, Right) Space F1..F12, one character; ctrl+ shift+ alt+ meta+
+Input comes as a person's (the pointer travels, keys at a typing pace); `web humanize off` is
+faster. The wheel scrolls what is in the middle of the view, a panel there rather than the page:
+`web eval 'document.querySelector(".list").scrollTop += 600'` scrolls an element.
 
 ## wait: loads and waits
 
-  web open URL [TIMEOUT]       load and wait until loaded (TIMEOUT seconds, 60)
-  web back | forward | reload [TIMEOUT]
-  web wait load [TIMEOUT]      until the current load ends (at once if none is going on);
-                               `web wait` alone is the same
-  web wait text 'STRING' [TIMEOUT]    until the page's visible text contains STRING (case
-                               matters), checked every 0.3 s; TIMEOUT seconds (30)
-  web wait selector CSS [TIMEOUT]     until an element matches CSS
-  web wait gone CSS [TIMEOUT]         until no element matches CSS (a spinner, an overlay)
-
-They print the address and title (wait text/selector/gone: "found" first). Exit 3 when time
-runs out ("not found in time: text never"); exit 1 when a load fails (the message, then the
-address and title of what is shown).
-
-  $ web open https://the-internet.herokuapp.com/login
+  $ web open https://the-internet.herokuapp.com/login     # until the load event (60 s)
   https://the-internet.herokuapp.com/login
   The Internet
-
-  $ web wait text 'Secure Area' 10
+  $ web wait text 'Secure Area' 10             # the visible text has it (case matters; 30 s)
   found
   https://the-internet.herokuapp.com/secure
   The Internet
-
   $ web wait text never 2
   not found in time: text never
   (exit 3)
-
   $ web open http://127.0.0.1:9/
   failed to load http://127.0.0.1:9/: Not allowed to use restricted network port
-  http://127.0.0.1:8000/index.html          <- the page still shown
-  WPE 시험 페이지 (200000)
+  http://127.0.0.1:8000/index.html             <- the page before is still shown
+  ...
   (exit 1)
 
-What "loaded" means: `open` returns when the document and its parts have loaded (the load
-event). Then:
-  - An HTTP error page loads like any page: `web open .../missing` exits 0 with the server's
-    404 page (title "Error response", "Not Found"...). Read the page, or turn on the developer
-    tools and look at the status (web --agent-help network).
-  - Single-page applications (React, Vue...) often draw their content after the load: wait for
-    what you need with `web wait text` or `web wait selector`, then read.
-  - Clicks that update the page without loading another (a "Load more" button, a filter):
-    `web click` answers within a second; wait for the change with `web wait text|selector|gone`.
+  web open URL [S]    web back | forward | reload [S]    web wait [load] [S]
+  web wait text 'X' [S]    web wait selector CSS [S]    web wait gone CSS [S] (a spinner, an overlay)
 
-Slow pages: JavaScript is interpreted here (no JIT), so script-heavy sites are slower than on a
-desktop: give `open` a longer TIMEOUT (`web open URL 120`). A timed-out `open` leaves the page
-loading; `web wait load 60` waits more, `web info` says "loading: yes (NN%)".
+  - An HTTP error page loads like any page: a 404 is exit 0. Read it, or see its status with the
+    developer tools (topic network).
+  - Single-page applications draw after the load: wait for what you need, then read.
+  - A click that changes the page without loading one ("Load more", a filter) answers within a
+    second: wait for the change with `web wait text|selector|gone`.
+  - A timed-out `open` goes on loading: `web wait load 60`; `web info` says "loading: yes (NN%)".
 
 ## screenshot: pictures of the page
 
-  web screenshot [FILE] [--max-width N]   the view as PNG (default /tmp/NAME.png: /tmp/web.png);
-                                          prints the file. Needs the guest's display (gui)
-  ACTION ... --screenshot FILE            (or --screenshot=FILE) a PNG of the page with where the
-                                          action went marked; for click, dblclick, rightclick,
-                                          hover, type, select, key, scroll, open, back, forward,
-                                          reload, wait. Works without the display too
-
-  $ web screenshot
+  $ web screenshot                             # needs the guest's display (gui)
   /tmp/web.png: web:1 1024x768, 11353 bytes
   /tmp/web.png
   $ web screenshot /tmp/small.png --max-width 400
-  /tmp/small.png: web:1 400x300, 3467 bytes
-  /tmp/small.png
-
-  $ web click Count --screenshot /tmp/click.png
+  $ web click Count --screenshot /tmp/click.png          # on an action: works without a display
   clicked {"x":56,"y":313,"box":[24,299,64,28],"tag":"button","text":"Count",...}
-  http://127.0.0.1:8000/index.html
-  WPE 시험 페이지 (200000)
+  ...
   screenshot: /tmp/click.png (1024x768, before the click; marked: the point and the element)
 
-What the marks are: a red ring at the point the pointer went (two rings for a double click), a
-frame around the element acted on (for click X Y: the element at that point; for key and type
-without a target: what has the focus), an arrow for a scroll, a caption in a corner:
-`click (512, 300) · button "Search"`, `type 9 characters · input "your name"`,
-`scroll down 3 · y 0 → 249`.
+--screenshot FILE (or =FILE) goes on click, dblclick, rightclick, hover, type, select, key,
+scroll, open, back, forward, reload, wait, search. It marks a red ring where the pointer went, a
+frame around the element acted on, an arrow for a scroll, and a caption
+(`click (512, 300) · button "Search"`). Its pixels are the ones `web click X Y` takes. Look at a
+PNG with your image-viewing tool.
 
 When the picture is taken
-  - click, dblclick, rightclick: just BEFORE the click goes in (after the element was scrolled
-    into view). It shows where the click lands, not its result. For the result, take one more:
-    `web screenshot`, or `web wait text 'X' --screenshot FILE`.
-  - type, key, hover, select: AFTER the action, once the page has received the input and drawn
-    its next frames (about two frames, at most 0.5 s). key: after a load it started.
-  - scroll: after the page has stopped moving (up to 2 s); the answer says from where to where.
-  - open, back, forward, reload: once loaded. wait: when the wait ends.
-  Not in the picture: what happens later (a debounced search box, a request that answers later,
-  a long animation). Wait for it (`web wait text|selector`), then `web screenshot`.
-
-A picture that cannot be taken never fails the action: its exit status is the action's, and the
-last line says why ("screenshot not taken: /nonexistent/shot.png: No such file or directory",
-or "...the display's settings do not allow screenshots"). FILE's folder must exist.
-
-To look at a PNG, open it with your image-viewing tool if you have one. Coordinates in the
-picture are the ones `web click X Y` takes (at the default size; a --max-width picture is
-scaled down).
+  - click, dblclick, rightclick: just BEFORE the click: where it lands, not what it did. For the
+    result: `web screenshot` after, or `web wait text 'X' --screenshot FILE`.
+  - type, key, hover, select: after the page drew the input (0.5 s at most).
+  - scroll: once the page stopped moving. open, back, forward, reload: once loaded. wait: at its end.
+  - What comes later (a debounced search, a slow answer) is not in it: wait, then screenshot.
+A picture that cannot be taken never fails the action; the last line says why
+("screenshot not taken: ..."). FILE's folder must exist.
 
 ## js: JavaScript in the page
 
-  web eval 'EXPRESSION'               evaluate in the page; prints the value
-  web run [--timeout S] FILE|- [ARG...]   a script file (or stdin: -) as the body of an async
-                                      function: `return` gives the value, `await` works,
-                                      `args` holds the ARGs as strings; S seconds (120)
-
-The value: a string is printed as it is; numbers, booleans, arrays and plain objects as JSON
-(indented); undefined as "undefined". Errors: exit 1 with "JavaScript error: ..." (and the line).
-
-  $ web eval 'document.title'
-  Example Domain
   $ web eval 'document.querySelectorAll("a").length'
   2
-  $ web eval '({a: 1, b: [1, 2]})'
+  $ web eval '({a: 1, b: [1, 2]})'             # objects and arrays: indented JSON
   {
     "a": 1,
     "b": [
-      1,
-      2
-    ]
-  }
+  ...
   $ web eval 'undefinedThing.x'
   JavaScript error: http://127.0.0.1:8000/index.html:1:15: ReferenceError: Can't find variable: undefinedThing
   (exit 1)
-
-eval cannot wait: a Promise gives "JavaScript error: Unsupported result type". Use run:
-
-  $ web run - /api/data?x=1 <<'EOF'
+  $ web run - /api/data?x=1 <<'EOF'            # the body of an async function
   const r = await fetch(args[0]);
   return { status: r.status, body: await r.json() };
   EOF
@@ -442,80 +270,27 @@ eval cannot wait: a Promise gives "JavaScript error: Unsupported result type". U
     "body": {
       "query": "x=1",
       "ok": true
-    }
-  }
+  ...
 
-Return plain data, not DOM elements: map them to strings and objects first. Use run (stdin, a
-heredoc with 'EOF') for anything with quotes in it: no shell escaping needed.
-
-Extract a table as JSON:
-  $ web run - 'table' <<'EOF'
-  const t = document.querySelector(args[0]);
-  const rows = [...t.querySelectorAll('tr')].map(r => [...r.cells].map(c => c.innerText.trim()));
-  return rows;
-  EOF
-
-Wait inside the page for something to appear (up to 10 s):
-  $ web run - <<'EOF'
-  for (let i = 0; i < 100 && !document.querySelector('.results li'); i++)
-    await new Promise(r => setTimeout(r, 100));
-  return [...document.querySelectorAll('.results li')].map(li => li.innerText);
-  EOF
-
-More
-  - The page's own functions and variables are there (window.APP_STATE, a framework's store).
-  - fetch from the page carries its cookies and origin: a quick way to call the site's API
-    as the logged-in page would.
-  - Setting a field's .value from JavaScript skips the page's input events; frameworks may
-    not notice. Prefer `web type`; else dispatch events:
-    el.value = 'x'; el.dispatchEvent(new Event('input', {bubbles: true}));
-  - A script that runs past S seconds: exit 3 ("the script has not finished within S s"); it
-    goes on in the page.
-  - Console messages and JavaScript errors of the page: `web logs`.
-  - JavaScript before every page's own scripts (stubs, hooks): `web inject add FILE`
-    (web --agent-help identity).
+  web eval [--isolated] 'EXPRESSION'                 a string prints as it is, the rest as JSON
+  web run [--timeout S] [--isolated] FILE|- [ARG...]  await works; return gives the value; the
+                                                     ARGs are `args` (strings); S: 120
+  - eval cannot wait: a Promise gives "JavaScript error: Unsupported result type". Use run.
+  - Return plain data (strings, objects), not DOM elements.
+  - --isolated runs in a world of its own: the DOM, not the page's variables, and the page cannot
+    see it. Without it the page's own functions and variables are there (window.APP_STATE).
+  - Setting .value skips the page's input events, so frameworks miss it: prefer `web type`, or
+    `el.dispatchEvent(new Event('input', {bubbles: true}))`.
+  - fetch from the page carries its cookies and origin: the site's API as the logged-in page.
+  - Past S seconds: exit 3 ("the script has not finished within S s"); it goes on in the page.
+  - The page's console and errors: `web logs`. A script before the page's own: `web inject add`.
 
 ## identity: how the browser presents itself
 
-The browser says it is Safari on a Mac by default — the same engine (WebKit), so what a site
-checks agrees with what it is told. Everything a page can read of the machine is answered by
-WebKit itself, in workers too, with native getters: navigator.platform, vendor,
-hardwareConcurrency, maxTouchPoints, the screen (a real Mac's or PC's, drawn from recorded
-machines and kept for this browser across restarts), the window's place and size on it, the
-time zone. The browser's own scripts (read, click's targets) run in a JavaScript world the page
-cannot see: no variables, attributes or hooks of theirs are in the page. Its network traffic is
-Safari's too (TLS ClientHello, HTTP/2 settings, header order). Each of these applies from the
-next request on; `web reload` shows the current page with it. `web settings` shows them all.
-
-  web identity [new [SEED]]   who the browser says it is: user agent, machine, languages, time
-                       zone, human input; new: another machine of the same kind
-  web ua [PROFILE | 'USER AGENT' | list]   the user agent. Profiles: safari (the default: Safari
-                       on a Mac, the most consistent choice), webkit (WebKit's own on Linux),
-                       chrome, edge, firefox (on Windows), iphone, android (mobile sites; with
-                       `web resize 390x844`). The page's navigator, screen and window and
-                       Chrome's Sec-CH-UA headers follow. `default` = safari
-  web tz [ZONE | auto | default]   the time zone pages see (Date, Intl): Asia/Seoul, Europe/Berlin;
-                       auto: where the browser's address is (asks ipinfo.io once, through
-                       the browser's proxy if it has one); default: UTC
-  web humanize [on | off]   input as a person gives it (on, the default): the pointer travels to
-                       a point inside what it clicks, buttons and keys are held and spaced as a
-                       person's (about 0.1 s each, 0.15 s between keys; a long text faster), the
-                       wheel turns notch by notch. off: each action's events at once (faster)
-  web header [list]                       headers put on every request of the page
-  web header set NAME VALUE [--host HOST] add or replace one; --host: only to HOST and its
-                       subdomains (use it for tokens); an empty VALUE takes the header off
-  web header unset NAME [--host HOST] | web header clear
-  web lang [LANGUAGES | default]          ko-KR,en: Accept-Language, navigator.languages, Intl;
-                       as Safari, pages see the first one only (Accept-Language: ko-KR,ko;q=0.9)
-  web cookie [list [URL] [--all]]         the cookies for URL (the page's), or all of them
-  web cookie set 'NAME=VALUE[; Domain=..; Path=..; Max-Age=..; Secure; HttpOnly]'... [--url URL]
-                       a Set-Cookie, or a Cookie header ('a=1; b=2': two cookies); for the
-                       page's site unless --url or Domain= says
-  web cookie delete NAME [--url URL | --all] | web cookie clear
-  web inject [list] | inject add FILE|- | inject remove FILE | inject clear
-                       JavaScript run at the start of every page, in every frame, before the
-                       page's own scripts
-  web settings         all of the above, and the developer tools
+By default it says it is Safari on a Mac: the same engine, so what sites check agrees. What a page
+can read of the machine (navigator.platform, the screen, cores, the time zone, in workers too) is
+answered by WebKit natively; the browser's own scripts run where the page cannot see them; its TLS
+and HTTP/2 are Safari's. A change applies from the next request: `web reload` after.
 
   $ web identity
   user agent: safari (Safari on a Mac: the same engine, the closest match (the default))
@@ -524,60 +299,35 @@ next request on; `web reload` shows the current page with it. `web settings` sho
     device: screen 1920x1200 (available 1920x1170 at 0,25), 24-bit color, window at 421,144 with 0x79 around the page, 8 cores, 0 touch points (seed 3440150542)
   languages: the environment's (web lang ko-KR,en); as Safari tells them: navigator.languages ["en-US"], Accept-Language: en-US,en;q=0.9
   time zone: the guest's, UTC (Date, Intl; web tz ZONE | auto | default)
-  humanize: on (the pointer travels to where it clicks, buttons and keys are held and spaced as a person's, the wheel turns in notches)
-  $ web tz auto
+  humanize: on (the pointer travels to where it clicks, ...)
+  $ web tz auto                                # the zone of the browser's address (ipinfo.io)
   time zone: Asia/Seoul (Date, Intl; web tz ZONE | auto | default)
     from the address 1.209.170.124 in KR, by ipinfo.io
   (from the next request on: web reload shows this page with it)
   $ web ua chrome; web reload
-  $ web header set Authorization 'Bearer eyJ...' --host api.example.com
-  $ web lang ko-KR,en
+  $ web ua iphone; web resize 390x844; web reload          # a phone
+  $ web lang ko-KR,en                          # Accept-Language: ko-KR,ko;q=0.9 (Safari sends one)
+  $ web header set Authorization 'Bearer eyJ...' --host api.example.com   # that host only
   $ web cookie set 'session=abc123; Path=/; Secure' --url https://example.com/
-  $ web settings                             (a test session's: other headers, a script)
-  user agent: chrome (Chrome on Windows)
-    Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36
-    navigator.platform "Win32", vendor "Google Inc.", userAgentData (Google Chrome 151, Windows); Sec-CH-UA headers to https sites
-  languages: ko-KR, en (Accept-Language, navigator.languages)
-  headers:
-    X-Only-Other: other   (to example.com and its subdomains)
-  injected scripts (at the start of every page, in every frame):
-    /t/js/inject.js (145 bytes)
-  developer tools: off (web devtools on records the network)
+  $ web settings                               # all of them, and the developer tools
 
-Notes
-  - Keep the default identity (safari) unless a site needs another: the engine is WebKit, so a
-    Chrome or Firefox user agent is a claim the engine's own behavior and its network traffic
-    (Safari's) contradict, which robot checks look for.
-  - A site whose robot check sees a time zone far from the address (a Korean address, UTC):
-    `web tz auto` once, then `web reload`.
-  - `web eval` and `web run` run in the page's world (its variables) — the page can notice what
-    they do there. `--isolated` runs them in a world of their own (the DOM, not the page's
-    variables), invisible to it: use that to read a page that watches for robots.
-  - A Cookie header cannot be set with `web header` (the cookie jar replaces it): exit 2 says to
-    use `web cookie set`.
-  - A site that turns this browser away ("browser not supported"): try `web ua chrome`, then
-    `web reload`. Another user agent changes what the site is told, not what the engine can do
-    (no WebAssembly, WebGL, video here).
-  - Settings can also be given when a browser starts:
-    `web --user-agent chrome --lang ko-KR --timezone auto open URL` (web --agent-help browsers).
+  web identity [new [SEED]]       new: another machine of the same kind (kept across restarts)
+  web ua [safari|webkit|chrome|edge|firefox|iphone|android|'USER AGENT'|list|default]
+  web tz [ZONE|auto|default]      web lang [LANGUAGES|default]      web humanize [on|off]
+  web header [list] | set NAME VALUE [--host HOST] | unset NAME [--host HOST] | clear
+  web cookie [list [URL] [--all]] | set 'NAME=VALUE[; Domain=..; Path=..; Max-Age=..; Secure; HttpOnly]'...
+             [--url URL] | delete NAME [--url URL | --all] | clear     ('a=1; b=2' sets two)
+  web inject [list] | add FILE|- | remove FILE | clear    run at the start of every page and frame
+
+  - Keep safari unless a site needs another: a Chrome or Firefox claim is contradicted by the
+    engine and its traffic, which robot checks look for. "Browser not supported": `web ua chrome`.
+  - A robot check that sees a time zone far from the address: `web tz auto` once, `web reload`.
+  - A Cookie header goes through `web cookie set`, not `web header` (exit 2 says so).
+  - Another user agent changes what the site is told, not what the engine can do (no WebAssembly,
+    WebGL, video here).
+  - At the start: `web --user-agent chrome --lang ko-KR --timezone auto open URL` (topic browsers).
 
 ## challenge: robot checks, captchas and searching
-
-Sites behind Cloudflare, Akamai, DataDome, HUMAN and others decide whether a person is there;
-search engines do too. The browser looks like Safari on a Mac to them (identity) and moves like
-a person (humanize); what is left is a check on the page, which `web open` names on a last line
-and `web challenge` deals with:
-
-  web challenge [status]   the check on the page, if any: what it is and what gets past it
-  web challenge solve [TIMEOUT]   get past it as a person does (seconds, 90): wait for one that
-                       passes by itself (Cloudflare's), click a checkbox once it shows
-                       (Turnstile, reCAPTCHA, hCaptcha: at most three times), press and hold a
-                       "press and hold" button; then the page it stood in front of loads.
-                       Exit 0 passed (the page's address and title), 3 still there, 1 a
-                       picture puzzle or an outright refusal (it says which)
-  web search WORDS... [--engine E[,E...]]   search the web: DuckDuckGo, else Bing, Google, Brave
-                       (or the engines given, in order; naver too), moving on from an engine
-                       that shows a robot check or refuses; then `web read` the results
 
   $ web open https://www.scrapingcourse.com/cloudflare-challenge
   https://www.scrapingcourse.com/cloudflare-challenge
@@ -587,211 +337,102 @@ and `web challenge` deals with:
   passed (cloudflare)
   https://www.scrapingcourse.com/cloudflare-challenge
   Cloudflare Challenge - ScrapingCourse.com
-  $ web challenge                            (a page without one)
+  $ web challenge                              # what is on the page now
   no robot check on this page (https://www.scrapingcourse.com/cloudflare-challenge)
   $ web search 'camoufox anti-detect browser'
   search: duckduckgo "camoufox anti-detect browser"
   https://html.duckduckgo.com/html/?q=camoufox%20anti-detect%20browser
   camoufox anti-detect browser at DuckDuckGo
-  $ web read 2500                            (the results: [N] links with their addresses)
-  $ web search 'wpe webkit' --engine google  (Google answers in the address's language)
-  search: google "wpe webkit"
-  https://www.google.com/search?q=wpe%20webkit&sei=ffn_apDYFtPl2roPpfqm8AY
-  wpe webkit - Google 검색
+  $ web read 2500                              # the results: [N] links with their addresses
+  $ web search 'wpe webkit' --engine google    # or several in order: --engine bing,naver
 
-What it recognizes: cloudflare (the interstitial "Just a moment..."), turnstile (the widget in a
-page), cloudflare-block (refused: "Sorry, you have been blocked"), recaptcha, recaptcha-images,
-google-sorry ("unusual traffic"), hcaptcha, hcaptcha-images, datadome (a slider), press-and-hold
-(HUMAN), aws-waf (Amazon's: passes by itself in a few seconds), blocked (Akamai's "Access Denied"),
-duckduckgo-anomaly, check (a page that asks for a person in words).
+  web challenge [status]     the check on the page, what it is and what gets past it
+  web challenge solve [S]    (90 s) waits for a check that passes by itself (Cloudflare's), clicks
+                             a checkbox once it shows (Turnstile, reCAPTCHA, hCaptcha; three
+                             times at most), holds a "press and hold"; exit 0 passed (then the
+                             page's address and title), 3 still there, 1 a picture puzzle or a refusal
+  web search WORDS... [--engine E[,E...]]   DuckDuckGo, else Bing, Google, Brave (naver too),
+                             moving on from an engine that shows a check or refuses
 
-A picture puzzle (recaptcha-images, hcaptcha-images, datadome, duckduckgo-anomaly) is left to you:
-`web screenshot`, look, `web click X Y` on each tile it asks for, then its Verify button. A
-refusal (cloudflare-block, google-sorry, blocked) passes with nothing on the page: wait, use
-another site or engine (`web search` does), or another machine (`web identity new`).
-
-Notes
-  - Run `web challenge solve` right after the `open` that showed the check: Cloudflare's check
-    takes 10-40 s here (its script is slow in this browser's JavaScript engine) before its
-    checkbox shows; solve waits for that.
-  - The check passes for this browser's cookies (cf_clearance...): later pages of the site load
-    without it, while the browser keeps them (not with --ephemeral).
-  - Do not hammer a site that shows checks: each new check is stricter. One `solve`, then read.
+Kinds it names: cloudflare, turnstile, recaptcha, hcaptcha, press-and-hold (HUMAN), aws-waf
+(passes by itself), check (a page asking for a person in words); picture puzzles
+(recaptcha-images, hcaptcha-images, datadome, duckduckgo-anomaly): yours, `web screenshot`, then
+`web click X Y` on each tile and its Verify button; refusals (cloudflare-block, google-sorry,
+blocked): nothing on the page passes, so wait, another site or engine, or `web identity new`.
+  - Solve right after the open: Cloudflare's check takes 10-40 s here before its checkbox shows.
+  - A pass is in the browser's cookies: later pages of the site load without it.
+  - Do not hammer a site: each new check is stricter. One solve, then read.
 
 ## network: the developer tools (requests, bodies, HAR, export)
 
-Off until turned on. While on, every request the page makes is recorded: the document, scripts,
-styles, images, fetch and XMLHttpRequest, frames', workers', WebSockets (with their messages).
-
-  web devtools on [--bodies text|all|none] | off | toggle | status
-                       record from now on; response bodies kept: text (default), all, none
-  web network [TEXT] [--type T] [--status S] [--failed] [--last N | --all]
-                       the requests (the last 100); TEXT: in the address; T: document,
-                       stylesheet, script, image, font, xhr (with fetch), fetch, websocket...;
-                       S: 404 or 4xx; --failed: errors and 4xx/5xx
-  web network show N|TEXT      one in detail: status, timings, headers as sent (with cookies),
-                               query, request body, response headers, start of the body
-  web network body N|TEXT [FILE]   its response body (a binary one into FILE)
-  web network search TEXT [--case] [--regex] [--in url,headers,body,messages] [--type T] ...
-                               TEXT in every request's address, headers, bodies, messages
-  web network watch [TEXT...] [--timeout S]   requests as they finish, until S or interrupted
-  web network clear            forget them
-  web network export N... [--as curl|fetch|node|python|http|raw|har] [-o FILE] [--no-cookies]
-                               requests as commands of other tools, to run again (curl default)
-  web har [FILE] [--no-bodies] save all as an HTTP Archive (default /tmp/NAME.har)
-  web har view FILE [N | TEXT...]     a HAR file of any browser: listed, or entry N
-  web har search FILE TEXT [OPTION...] | web har export FILE N... [--as FORMAT] [-o OUT]
-
-N is the number in the listing's first column; TEXT a part of the address (the last request
-that has it). Turn the tools on BEFORE the action whose requests you want.
-
-Real session (https://httpbin.org/forms/post, the form submitted):
-
-  $ web devtools on
+  $ web devtools on                            # BEFORE the action whose requests you want
   developer tools: on, recording the network (response bodies: text); 0 requests of 0 pages; bodies: text, 0 B kept
-  web network lists the requests, web network show N one of them, web har FILE saves them all
-  $ web open https://httpbin.org/forms/post
-  ...
-  $ web click 'Submit order'
-  ...
+  $ web open https://httpbin.org/forms/post; web click 'Submit order'
   $ web network
      #  status method  type             size     time  url
      1  200    GET     document       1.5 kB   986 ms  https://httpbin.org/forms/post
      2  200    POST    document       1.1 kB   483 ms  https://httpbin.org/post
   2 requests, 2.7 kB transferred, 2.4 kB of content (web network show N: one in detail; web network export N: as curl...)
-
-  $ web network show post
+  $ web network show post                      # N, or a part of the address (the last with it)
   #2 POST https://httpbin.org/post
   status: 200 OK   HTTP/2   type: document   page: page_3
-  remote address: 44.206.195.5:443   connection: 13   priority: high   TLS 1.2 ECDHE-RSA-AES128-GCM-SHA256
-  started: 2026-10-19T09:04:19.810Z   time: 483 ms (blocked 1.8 ms, dns 0.1 ms, connect 237 ms, ssl 228 ms, ...)
-  initiator: other
-  size: 1.1 kB transferred (headers 136 B, body 984 B), 966 B of content (application/json)
-
+  ...
   request headers (as sent, 313 B):
     Referer: https://httpbin.org/forms/post
-    Origin: https://httpbin.org
     Content-Type: application/x-www-form-urlencoded
     ...
   request body (application/x-www-form-urlencoded, 67 B):
   custname=Kim&custtel=&custemail=&size=medium&delivery=&comments=
-
-  response headers:
-    Content-Type: application/json
-    ...
-  response body:
-  {
-    "args": {},
-  ...
-
-A page's API calls (a local test page; status "..." is still loading, "failed" an error):
-
-  $ web network --type fetch
-     #  status method  type             size     time  url
+  response headers: ...
+  response body: ...
+  $ web network --type fetch                   # a page's API calls
      5  200    GET     fetch           240 B   1.4 ms  http://127.0.0.1:8000/api/data?x=1&y=two
-     6  200    POST    fetch           750 B   4.1 ms  http://127.0.0.1:8000/api/echo
-     8  404    GET     fetch           521 B   3.3 ms  http://127.0.0.1:8000/missing.js
      9  302    GET     fetch             0 B   1.9 ms  http://127.0.0.1:8000/redirect  -> http://127.0.0.1:8000/second.html
-  ...
   $ web network body 'api/data?x=1'
   {"ok": true, "query": "x=1&y=two"}
-
-  $ web network search 세계
-     4  200    GET     script         1.5 kB   7.5 ms  http://127.0.0.1:8000/net.js
-         response body 7:105  ...Type': 'application/json' }, body: JSON.stringify({ hello: '세계' }),
+  $ web network search 세계                     # addresses, headers, bodies, messages (none: exit 4)
      6  200    POST    fetch           750 B   4.1 ms  http://127.0.0.1:8000/api/echo
          request body 1:11  {"hello":"세계"}
-  3 matches in 2 requests (of 13) (web network show N, web network body N)
-  (no match: exit 4)
-
-  $ web network export api/echo
+  $ web network export api/echo                # a command to run it again: curl, with cookies
   # #6 POST http://127.0.0.1:8000/api/echo (200, fetch)
   curl 'http://127.0.0.1:8000/api/echo' \
     -H 'Content-Type: application/json' \
-    -H 'Referer: http://127.0.0.1:8000/net.html' \
     ...
-    -H 'Cookie: flavor=choco; b=2; devtools=yes' \
     --data-raw '{"hello":"세계"}' \
     --compressed
   $ web network export api/echo --as python -o /tmp/echo.py
-  /tmp/echo.py: 1 request as python (... bytes, executable)
-
   $ web har /tmp/site.har
   /tmp/site.har: 13 requests of 1 page; bodies: text, 3.1 kB kept (HAR 1.2, 41354 bytes)
 
-Uses: find the API a page calls (`web network --type fetch`, then `show`), read its JSON
-(`network body`), find where a value comes from (`network search VALUE`), replay or vary a
-request outside the browser (`export`, then edit and run the curl), debug a failing form
-(`network --failed`), check a page's HTTP status (the document's row).
-
-Without the developer tools, `web network` says: "nothing recorded: the developer tools are
-off" (exit 1). `web --devtools open URL` records from the browser's start.
+  web devtools on [--bodies text|all|none] | off | toggle | status
+  web network [TEXT] [--type T] [--status 404|4xx] [--failed] [--last N | --all]   (the last 100)
+      T: document stylesheet script image font xhr (with fetch) fetch websocket ...
+  web network show N|TEXT       web network body N|TEXT [FILE] (a binary body into FILE)
+  web network search TEXT [--case] [--regex] [--in url,headers,body,messages] [--type T]
+  web network watch [TEXT...] [--timeout S]       web network clear
+  web network export N... [--as curl|fetch|node|python|http|raw|har] [-o FILE] [--no-cookies]
+  web har [FILE] [--no-bodies]    web har view FILE [N|TEXT...]    web har search|export FILE ...
+Off, `web network` says "nothing recorded: the developer tools are off" (exit 1);
+`web --devtools open URL` records from the browser's start.
 
 ## intercept: pause the browser's requests (and WebSocket messages) for approval
 
-Like an intercepting proxy (Burp's Intercept), inside the browser: HTTPS needs nothing extra.
-Requests the rules take PAUSE before they go (or their responses before the page gets them)
-until you send, drop or answer them. Turns the developer tools on. What pauses: the page's
-requests, its frames' and dedicated workers', and also a synchronous XMLHttpRequest, beacons
-(navigator.sendBeacon) and pings, a service or shared worker's own requests, every hop of a
-redirect, WebSocket handshakes, and (--stage send/receive) WebSocket messages each way.
-
-  web intercept on [TEXT...] [--regex] [--case] [--type T[,T]] [--method M[,M]]
-                   [--stage STAGE[,STAGE]]        pause what matches (all requests with no rules)
-      STAGE: request (default: before it goes; a WebSocket's handshake), response (status and
-      headers, before the page gets them), body (the response WITH its whole body: read it,
-      change it), send / receive (WebSocket messages the page sends / gets); both =
-      request,response; messages = send,receive; all = everything
-      T: document script stylesheet image font fetch xhr beacon ping websocket other, and
-      sync (a synchronous XHR), redirect (a hop after the first), worker, service-worker,
-      shared-worker
-  web intercept [status] | off       the rules (and whether the network process is connected);
-                                     off lets all paused ones go unchanged
-  web intercept list [--json]        what is paused (a request's number is web network's; a
-                                     WebSocket message has its own)
-  web intercept show N [--json]      what would go: method, address, headers, body; who loads it
-                                     (a synchronous XHR, a service worker...); a redirect's chain
-  web intercept body N [FILE]        its body (a request's; a response's at --stage body; a
-                                     message's data); binary ones into FILE
-  web intercept send N... [--url U] [--method M] [--header 'NAME: VALUE']... [--unset NAME]...
-                   [--body TEXT | --body-file FILE]     let it go, changed so
-      a response: [--status S] [--header ...] [--unset ...] [--mime TYPE] [--body TEXT]
-      a message:  [--body TEXT | --body-file FILE] [--opcode text|binary]
-  web intercept drop N... [--error general|access|cancel|timeout]   the page gets a network error
-                                     (a message: it is not delivered)
-  web intercept respond N... [--status S] [--header 'NAME: VALUE']... [--mime TYPE]
-                   [--body TEXT | --body-file FILE]     answer it yourself; nothing is sent
-  web intercept wait [TIMEOUT]       until something pauses (30 s; exit 3 if nothing did)
-  N: a number, all, or a part of the address.
-  web --capabilities                 (no browser needed) all of this as JSON, for programs
-
-Exit 6: while something is paused, commands that wait on the page (open, back, forward,
-reload, click, key, wait, run; eval when a synchronous XHR it makes pauses) stop waiting and
-list what is paused, exit 6. Decide each
-(send / drop / respond), then `web wait load` (or `web wait text ...`) to go on.
-Exit 7: not supported for that one (answering a WebSocket handshake or message; dropping a
-response the page's inspector holds) — the message says what works instead.
-
-Real session (a local test page that loads, then fetches):
+Burp's Intercept inside the browser (HTTPS needs nothing). What the rules take pauses before it
+goes, until you send, drop or answer it: the page's requests and its frames' and workers', also
+synchronous XHRs, beacons, pings, service and shared workers' requests, each hop of a redirect,
+WebSocket handshakes and, with --stage send,receive, WebSocket messages. It turns devtools on.
 
   $ web intercept on --type document,fetch
   $ web open http://127.0.0.1:8000/hold.html
   paused: 1 request paused, waiting for the agent:
      #  stage         method  type          waited  url
     17  request       GET     document       0.0 s  http://127.0.0.1:8000/hold.html
-  (web intercept show N; send N [--url U] [--header 'NAME: VALUE'] [--body TEXT] | drop N | respond N [--status S] --body TEXT; ...)
-  the page waits for them (web wait load, once they are decided)
-  (exit 6)
-  $ web intercept show 17
-  #17 GET http://127.0.0.1:8000/hold.html
-  paused before it goes (waiting 0.0 s)   type: document   page: page_2
   ...
+  (exit 6)                        <- commands that wait on the page stop and list what is paused
+  $ web intercept show 17                      # method, address, headers, body; who loads it
   $ web intercept send 17
   sent #17 GET http://127.0.0.1:8000/hold.html
-  nothing else is paused
-  $ web intercept wait 30
-  1 request paused, waiting for the agent:
-     #  stage         method  type          waited  url
+  $ web intercept wait 30                      # until the next one pauses (exit 3 if none)
     19  request       GET     fetch          0.0 s  http://127.0.0.1:8000/api/data?hold=1
   $ web intercept send hold=1 --url '/api/data?changed=1'
   $ web intercept send api/echo --body '{"hello":"agent"}' --header 'X-Agent: yes'
@@ -800,271 +441,224 @@ Real session (a local test page that loads, then fetches):
   dropped #21 GET http://127.0.0.1:8000/api/data?drop=1 (the page gets a network error)
   $ web intercept respond mock=1 --status 201 --body '{"mocked":true}'
   answered #22 GET http://127.0.0.1:8000/api/data?mock=1 here: 201 Created, 15 B of application/json (not sent)
-  $ web intercept off
-  $ web wait load
-
-Beyond the page's own requests (real, tests/site/more.html):
-
-  $ web intercept on api/sync api/any ws2
-  $ web intercept status
-  intercept: on: every request the page makes whose address has "api/sync" or "api/any" or "ws2" (any case) pauses before it goes; 0 paused now
-  network process: connected, holding requests (the page's own first hops: its inspector), WebSocket handshakes
-  $ web eval 'syncXhr("one")'          # a synchronous XHR: the page's main thread waits
-  paused: 1 request paused, waiting for the agent:
-     #  stage         method  type          waited  url
-     1  request       POST    xhr            0.0 s  http://127.0.0.1:8000/api/sync?tag=one  (synchronous)
-  (web intercept show N; send N ...)
-  the script goes on in the page once they are decided; what it returns is lost
-  (exit 6)
-  $ web read                           # anything that needs the page ends at once until then
-  ... the page waits for a synchronous request that is paused (its main thread is stopped): decide it first (web intercept send|drop|respond N)
-  (exit 6; web intercept, network, info keep working)
-  $ web intercept send api/sync --header 'X-Agent: sync-agent' --body 'changed'
-  sent #1 POST http://127.0.0.1:8000/api/sync?tag=one (changed: headers, body)
-  $ web eval 'socket(); 1'; web intercept wait 20      # a WebSocket's opening handshake
-     2  handshake     GET     websocket      0.0 s  ws://127.0.0.1:8000/ws2
-  $ web intercept send ws2 --header 'X-Agent: ws-agent'
-  sent #2 GET ws://127.0.0.1:8000/ws2 (changed: headers)
-  $ web intercept on ws2 --stage messages
+  $ web intercept off; web wait load           # off: what is paused goes on unchanged
+  $ web intercept on ws2 --stage messages      # WebSocket messages, each way
   $ web eval 'ws.send("hi"); 1'; web intercept wait 20
      3  send 1        -       text           0.0 s  ws://127.0.0.1:8000/ws2  (2 B on WebSocket #2)
-  $ web intercept send ws2 --body changed              # the server gets "changed"
-  sent #3 (sent message 1 of WebSocket #2) on (changed: 7 B)
-  $ web intercept wait 20                              # its answer, before the page gets it
-     4  receive 2     -       text           0.0 s  ws://127.0.0.1:8000/ws2  (12 B on WebSocket #2)
-  $ web intercept show ws2
-  #4 message the page receives (#2 that way) on WebSocket #2 ws://127.0.0.1:8000/ws2
-  paused before it goes on (waiting 0.0 s)   text, 12 B
-  data:
-  echo changed
-  $ web intercept send ws2                             # or drop it: the page never gets it
-  Also: a redirect's next hop pauses after the first went (show: "redirect: hop 1, from ...",
-  "redirect chain: #5 -> #6"); `--stage body` pauses responses with their bodies
-  (`web intercept body N` reads one; `send N --header ...` keeps it, `--body` replaces it).
+  $ web intercept send ws2 --body changed      # the server gets "changed" (drop: it gets nothing)
 
-Notes
-  - --stage response pauses before the body has come: `send N --header ...` (no --body) then
-    reads the body and gives it with the changes; --stage body shows and changes the body.
-    A response held by the page's inspector (the page's own loads at --stage response)
-    cannot be dropped (exit 7): respond with another instead; with --stage body it can.
-  - Headers shown at the request stage are WebKit's; the network adds Cookie, Host,
-    Accept-Encoding (and a WebSocket's Sec-WebSocket-*) after.
-  - A synchronous XHR blocks its page while paused: decide it before anything else on the page.
-  - A service worker's answers are marked in web network: (service worker: cache-storage),
-    synthesized (made by it) or network (what it fetched, which pauses as its own request).
-  - Not interceptable: data:/blob:/file: addresses, CORS preflights.
-  - A paused request waits forever: always send/drop/respond it, or `web intercept off`.
+  web intercept on [TEXT...] [--regex] [--case] [--type T[,T]] [--method M[,M]] [--stage S[,S]]
+      no TEXT: every request. T: document script stylesheet image font fetch xhr beacon ping
+      websocket other, sync, redirect, worker, service-worker, shared-worker
+      S: request (the default) | response (status and headers) | body (the response with its
+      whole body) | send | receive (WebSocket messages) | both | messages | all
+  web intercept [status] | off | list [--json] | show N [--json] | body N [FILE] | wait [S]
+  web intercept send N... [--url U] [--method M] [--header 'NAME: VALUE']... [--unset NAME]...
+      [--body TEXT | --body-file FILE]; a response: [--status S] [--mime TYPE]; a message: [--opcode text|binary]
+  web intercept drop N... [--error general|access|cancel|timeout]
+  web intercept respond N... [--status S] [--header 'NAME: VALUE']... [--mime TYPE] [--body TEXT | --body-file FILE]
+  N: a number, all, or a part of the address.   web --capabilities: all of it as JSON.
+
+  - A paused request waits forever: decide it, or `web intercept off`.
+  - A paused synchronous XHR stops the page's thread: read, click... exit 6 until it is decided.
+  - --stage response pauses before the body: `send N --header ...` keeps the body; --stage body
+    reads and changes it. One the page's inspector holds cannot be dropped (exit 7): respond.
+  - Exit 7: not supported for that one (answering a WebSocket handshake or message); the message
+    says what works instead.
+  - Headers shown are WebKit's; the network adds Cookie, Host, Accept-Encoding after.
+  - Not interceptable: data:, blob:, file: addresses; CORS preflights.
+
+## map: where a page can go and what it can send, listed with nothing sent
+
+  $ web map                                    # reads only: nothing clicked, nothing sent
+  map of http://127.0.0.1:8000/map.html  "Map test"
+  static: read from the page as it is (nothing clicked, nothing sent; web map --probe tries what is on it)
+  navigation: 22   request: 1   resource: 5   other: 1
+     1  GET   link              declared http://127.0.0.1:8000/second.html   a "Second page"
+     5  GET   link              declared http://localhost:8000/other.html  [target _blank]   a "Elsewhere"
+     8  GET   link              declared http://127.0.0.1:8000/vote?id=7&how=up  [does something: vote]   a "▲"
+    12  GET   form              declared http://127.0.0.1:8000/search?q={q}&cat={cat}   form "Search"
+          q  text, required, maxlength 50, "검색어"   ← input#q
+          cat  select, now "all", all | books | music   ← form#search > select
+    13  POST  form              declared http://127.0.0.1:8000/api/any?form=signup   form "Sign up"
+          csrf  hidden, = "tok123"   ← form#signup > input:nth-of-type(3)
+          ...
+          body application/x-www-form-urlencoded: name={name}&email={email}&csrf=tok123&agree={agree}&plan={plan}&bio={bio}
+    ...
+  patterns (addresses alike but for a number or a value)
+    http://127.0.0.1:8000/item/{n}   3: #2 #3 #4
+  $ web map --probe                            # clicks, types, submits everything; nothing leaves
+  probe: 25 of 25 things tried (clicked, typed into, submitted) in 11.8 s; nothing sent: 13 requests
+  held and dropped, 11 navigations stopped; the page was discarded after (...; web reload loads it again)
+    23  GET   route             would    http://127.0.0.1:8000/spa/route-a   ← click button "Route A" (button#route)
+    24  GET   link              revealed http://127.0.0.1:8000/menu/three   ← click button "Menu" (button#menu-btn)
+    35  POST  fetch             held     http://127.0.0.1:8000/api/any?from=jsform   ← submit button "Find" (button#jsgo)
+          body application/json (31 B): {"keyword":"{keyword}","page":1}
+          body keyword ← input#kw              <- the field that fills that parameter
+    45  DELETE fetch             held     http://127.0.0.1:8000/api/any?item=31   ← click button "Delete" (button#del)
+    ...
+  note: step 19: confirm "Delete item 31?" (answered: OK)
+  $ web map --probe --kind request,route --json -o /tmp/api.json      # for programs; --xml too
+  $ web reload                                 # the probe discarded the page: load it again
+
+  web map [--json | --xml] [-o FILE]
+  web map --probe [--clicks N] [--time S] [--settle MS] [--similar N] [--risky] [--keep-page]
+      N things tried (60), S seconds at most (120), MS to wait after each (400, longer while
+      requests come, 3 s at most), of things alike (cards) N tried (3)
+  filters: --kind navigation|request|resource|other or link, form, form-submit, route, new-window,
+      script-navigation, fetch, beacon, websocket, sync-xhr, api, script...   --method M[,M]
+      --same-origin   --no-resources   --text TEXT
+  states: declared (named by the page), loaded, lazy / hint (not loaded yet), revealed (appeared
+      after a click), would (a navigation stopped), held (a request kept from going)
+
+What the probe guarantees: every request of the page, its frames and workers is held at WebKit's
+network process and failed, never sent (fetch, XHR, beacons, pings, WebSocket handshakes and
+messages, CORS preflights (answered here, so the request after shows too), preconnects); no DNS
+prefetch; navigations, new windows and submits are stopped; pushState routes are taken back.
+After it the page is DISCARDED (no unload handler runs, so nothing its scripts queued can go out)
+and the cookies, localStorage and sessionStorage they changed are put back (not IndexedDB).
+--keep-page keeps the page: then what its scripts kept back MAY go out later.
+  - Fields get marks of the probe's own (qabcd1x, qabcd2x@example.com): finding them in a request
+    says which field fills which parameter. Required checkboxes and radios are checked, selects
+    get an option, confirm() is answered OK; logout-like buttons are skipped unless --risky.
+  - It lists, it does not open: `web open` the GETs you want; POSTs are never sent (replay one
+    yourself if you mean to: web network export, curl).
+  - Not seen: a request built from an earlier answer (that answer never comes); the content of a
+    route whose code loads later (lazy chunks): the route is listed.
+  - Needs the page loaded and `web intercept off`; other commands wait while it runs. With
+    devtools on before the load, `web map` also lists what loaded, with statuses.
+  - "came after N different actions: likely the page's own (a timer, a batch such as analytics)":
+    not something the action you see set off.
+  - [does something: vote] (vote, delete, hide, flag, logout...): a GET that changes something on
+    the site. Do not follow it just to read.
 
 ## browsers: several browsers, options, environment, logs
 
-  web [-n NAME] [BROWSER OPTION...] COMMAND [ARG...]
-  -n NAME          the browser to use (default "web"); a new NAME starts a new browser with its
-                   own cookies, storage and history (~/.local/share/collabo-web/NAME)
-  web list         the running browsers and their pages
-  web close        end the browser (also: quit, stop — `stop` closes, it does not stop a load)
-  web resize WxH   the view's size (390x844 for a phone)
-  web logs         the browser's log: the page's console messages and JavaScript errors,
-                   downloads, crashes (gui logs NAME)
-  web view         show the browser on the guest's display (gui view NAME)
-
-  $ web -n other open http://127.0.0.1:8000/second.html
+  $ web -n other open http://127.0.0.1:8000/second.html     # a new NAME: a new browser
   http://127.0.0.1:8000/second.html
   Second
   $ web list
   other	http://127.0.0.1:8000/second.html
   web	http://127.0.0.1:8000/second.html
-  $ web logs | tail -3
+  $ web logs | tail -2                         # console messages, JavaScript errors, downloads
   http://127.0.0.1:8000/index.html:1:15: CONSOLE JS ERROR ReferenceError: Can't find variable: undefinedThing
   http://127.0.0.1:8000/index.html:1:12: CONSOLE LOG hello from the page
-
-Use two names for two sessions at once (two accounts, a logged-in and a logged-out view); work
-in parallel only across different names.
-
-Browser options go BEFORE the command. A browser this command starts gets them all; a running
-one gets the settings among them and says the others need a new start (`web close` first):
-  settings:   --user-agent PROFILE|UA   --header 'NAME: VALUE'   --header-for HOST 'NAME: VALUE'
-              --lang LANGUAGES   --timezone ZONE|auto   --humanize on|off   --inject FILE   --devtools
-              --proxy URL|off   --proxy-bypass HOSTS|none|default   --proxy-ca FILE
-  start only: --ephemeral (no cookies, storage or history kept)   --ignore-tls-errors
-              --size WxH
-
   $ web --ephemeral --user-agent iphone --size 390x844 -n phone open example.com
 
-Environment of the `web` that starts a browser: WEB_USER_AGENT, WEB_HEADERS (lines NAME: VALUE),
-WEB_LANG, WEB_TIMEZONE (a zone or auto), WEB_HUMANIZE (on, off), WEB_DEVTOOLS (1, or
-text|all|none), WEB_PROXY (a URL), WEB_PROXY_BYPASS, WEB_PROXY_CA (FILE[:FILE...]),
-WEB_BROWSER_ARGS (more options),
-WEB_START_TIMEOUT (seconds to wait for the start, 300), WPE_BROWSER_DEBUG=1 (log loads).
+  web [-n NAME] [BROWSER OPTION...] COMMAND [ARG...]
+      NAME: "web" by default; each has its own cookies, storage, history (~/.local/share/collabo-web/NAME)
+  web list    web close (also quit, stop: `stop` closes, it does not stop a load)
+  web resize WxH (390x844: a phone)    web logs (gui logs NAME)    web view (on the guest's display)
+Options go BEFORE the command. A browser this command starts gets them all; a running one takes
+the settings and says which need a new start (`web close` first):
+  settings:   --user-agent PROFILE|UA  --header 'NAME: VALUE'  --header-for HOST 'NAME: VALUE'
+              --lang LANGUAGES  --timezone ZONE|auto  --humanize on|off  --inject FILE  --devtools
+              --proxy URL|off  --proxy-bypass HOSTS|none|default  --proxy-ca FILE
+  start only: --ephemeral (no cookies, storage or history kept)  --ignore-tls-errors  --size WxH
+Environment of the `web` that starts one: WEB_USER_AGENT, WEB_HEADERS (lines NAME: VALUE),
+WEB_LANG, WEB_TIMEZONE, WEB_HUMANIZE, WEB_DEVTOOLS (1 or text|all|none), WEB_PROXY,
+WEB_PROXY_BYPASS, WEB_PROXY_CA, WEB_BROWSER_ARGS, WEB_START_TIMEOUT (300), WPE_BROWSER_DEBUG=1.
+Two sessions at once (two accounts, logged in and out): two names. Work in parallel only across
+different names.
 
 ## proxy: a browser's requests through a proxy
-
-  web proxy                    where the requests go: straight to the sites (the default), or
-                               through which proxy; the hosts that go straight; the certificate
-                               authorities trusted besides the guest's
-  web proxy URL [--bypass HOSTS|none|default]
-                               through URL from now on: http://HOST:PORT (HOST:PORT alone too),
-                               https://HOST:PORT (TLS to the proxy), socks5://HOST:PORT
-                               (socks5h: the same, the proxy looks names up), socks4a://,
-                               socks4://; USER:PASSWORD@HOST:PORT for one that asks
-                               (percent-encode : @ / in them: %3A %40 %2F)
-  web proxy off                straight to the sites again
-  web proxy bypass HOSTS|none|default
-                               the hosts that go straight, comma-separated: example.com,
-                               *.example.com, 10.0.0.0/8, host:8080; default: localhost,
-                               127.0.0.0/8, ::1 (the sandbox itself); none: every host
-  web proxy ca FILE            trust the certificate authority in FILE (PEM or DER) from the next
-                               connection on: a proxy's that reads HTTPS (Burp, mitmproxy)
-  web proxy ca [clear]         the ones trusted; clear: take them out
-
-Each browser (-n NAME) has its own proxy, and EVERY request of it goes through: pages, frames,
-workers, fetch, WebSockets (ws:// and wss:// in a CONNECT tunnel), downloads, and the question
-`web tz auto` asks. A change applies at once and stops the loads under way: `web reload` after.
-web intercept, web devtools and the rest work as usual through it. Real (the tests' proxy):
 
   $ web proxy http://127.0.0.1:8100 --bypass none
   proxy: http://127.0.0.1:8100 (every request of the browser: pages, frames, workers, WebSockets, downloads; web tz auto)
     straight to the sites: none, every host through the proxy (--bypass HOSTS | none | default)
   certificate authorities trusted besides the guest's: none (web proxy ca FILE: a TLS-reading proxy's)
   (from now on: the loads under way were stopped; web reload loads this page the new way)
-  $ web open 'https://127.0.0.1:8443/api/any?px=tls-untrusted'
+  $ web open 'https://127.0.0.1:8443/api/any?px=tls-untrusted'     # through a TLS-reading proxy
   failed to load https://127.0.0.1:8443/api/any?px=tls-untrusted: Unacceptable TLS certificate (checked against this sandbox's clock, 2026-11-21 10:44 UTC); web proxy ca FILE trusts a proxy's or your own certificate authority
-  http://127.0.0.1:8000/more.html
-  More
-  $ web proxy ca /t/certs/ca.der
+  ...
+  $ web proxy ca /t/certs/ca.der               # PEM or DER; trusted by this browser only
   trusted from the next connection on:
   O=collaboCore wpe tests,CN=Collabo Test Proxy CA
-  certificate authorities trusted besides the guest's (web proxy ca):
-    /t/certs/ca.der: O=collaboCore wpe tests,CN=Collabo Test Proxy CA
-  $ web open 'https://127.0.0.1:8443/api/any?px=tls'
-  https://127.0.0.1:8443/api/any?px=tls
+  ...
   $ web proxy 'socks5://agent:pa%3Ass@127.0.0.1:8101' >/dev/null; web proxy
-  proxy: socks5://agent:****@127.0.0.1:8101 (every request of the browser: pages, frames, workers, WebSockets, downloads; web tz auto)
-    straight to the sites: none, every host through the proxy (--bypass HOSTS | none | default)
-  certificate authorities trusted besides the guest's (web proxy ca):
-    /t/certs/ca.der: O=collaboCore wpe tests,CN=Collabo Test Proxy CA
+  proxy: socks5://agent:****@127.0.0.1:8101 (every request of the browser: ...)
+  ...
+  $ web proxy off                              # straight to the sites again
 
-From the start of a browser: options (`web -n p --proxy socks5://HOST:1080 --proxy-bypass none
-open URL`) or WEB_PROXY, WEB_PROXY_BYPASS, WEB_PROXY_CA. Given to a running browser, the options
-apply as `web proxy` (an unchanged proxy is left alone, loads are not stopped).
+  web proxy [URL [--bypass HOSTS|none|default] | off | bypass HOSTS|none|default | ca [FILE | clear]]
+      URL: http://HOST:PORT (HOST:PORT alone too), https:// (TLS to the proxy), socks5://
+      (socks5h: the proxy looks names up), socks4a://, socks4://; USER:PASSWORD@HOST:PORT, with
+      : @ / in them as %3A %40 %2F
+      HOSTS: example.com,*.example.com,10.0.0.0/8,host:8080; default: localhost, 127.0.0.0/8, ::1
+  At the start: --proxy URL --proxy-bypass HOSTS --proxy-ca FILE, or WEB_PROXY, WEB_PROXY_BYPASS,
+  WEB_PROXY_CA.
 
-Pitfalls
-  - The default bypass sends the sandbox's own servers (localhost, 127.x) straight: a proxy outside
-    could not reach them. To see them in the proxy too (a proxy in the sandbox): --bypass none.
-  - A proxy that reads HTTPS (Burp, mitmproxy) makes the TLS connection to the site itself: the
-    site sees that proxy's TLS, not the browser's Safari-like one, so robot checks may trip. A
-    plain HTTP (CONNECT) or SOCKS proxy keeps the browser's own TLS end to end.
-  - Its CA is trusted by this browser only; `curl` and the rest of the sandbox are not changed.
-    Without it every HTTPS page fails with "Unacceptable TLS certificate".
-  - `web network export` commands go straight: add `-x URL` to a curl command for the proxy.
-  - No proxy auto-config (PAC) files; one proxy for every scheme.
-
-Errors (exit 1, the page before stays)
-  the proxy http://127.0.0.1:8101 wants a user and password (407 Proxy Authentication Required): web proxy SCHEME://USER:PASSWORD@HOST:PORT
-  the proxy http://agent:****@127.0.0.1:8101 refused the user and password given (407 Proxy Authentication Required): web proxy SCHEME://USER:PASSWORD@HOST:PORT
-      Give the right ones in the address: web proxy 'http://USER:PASSWORD@HOST:PORT'.
-  failed to load http://127.0.0.1:8000/api/any?px=down: Could not connect to proxy server 127.0.0.1: Connection refused (through the proxy http://127.0.0.1:8199: web proxy)
-      The proxy is not there (address, port, is it running?): fix it, or web proxy off.
-  a proxy is http://, https://, socks5:// (socks5h://), socks4://, socks4a:// or socks:// (any of the SOCKS ones), not ftp:// (exit 2)
-  give the proxy's port: http://127.0.0.1:PORT (exit 2)
+  - Each browser (-n NAME) has its own, and EVERY request of it goes through. A change applies at
+    once and stops the loads under way: `web reload` after.
+  - The default bypass sends the sandbox's own servers (localhost, 127.x) straight; to see them in
+    a proxy in the sandbox too: --bypass none.
+  - A proxy that reads HTTPS (Burp, mitmproxy) makes its own TLS to the site, so robot checks may
+    trip; a CONNECT or SOCKS proxy keeps the browser's Safari-like TLS.
+  - `web network export` commands go straight: add `-x URL` to curl. No PAC files.
+  - "wants a user and password" / "refused the user and password given" (407, exit 1):
+    `web proxy 'http://USER:PASSWORD@HOST:PORT'`. "Could not connect to proxy server": it is not
+    there; fix the address, or `web proxy off`.
 
 ## errors: exit statuses and what to do
 
-  0  done
-  1  failed: a load failed, JavaScript threw, no page to go back to, nothing recorded...
-  2  usage: a wrong command, option or key name; read the message (web help)
-  3  timed out: open/wait/run/intercept wait ran out of time
-  4  not found: no element for a TARGET, no option, no request or match, no cookie
-  5  no browser: it could not start (is the wpe add-on on?) or went away
-  6  requests are paused for you (web intercept): decide them, then web wait load
-  7  not supported: web intercept was asked for what it cannot do with that one (answer a
-     WebSocket handshake or message, drop a response the page's inspector holds); the message
-     says what to do instead; web --capabilities lists what is supported
+  0 done   1 failed   2 usage (read the message; web help)   3 timed out   4 not found
+  5 no browser (it could not start: is the wpe add-on on? or it went away)
+  6 requests paused for you (web intercept: decide them, then web wait load)
+  7 not supported by web intercept for that one (the message says what works; web --capabilities)
 
 Messages and what to do
-  nothing matches "X" (exit 4)
-      `web read` again: the page changed, or X is not a link's or button's text. Use the [N]
-      from the new read or a CSS selector. Maybe it is in an iframe: a picture and click X Y.
-  not found in time: text X (exit 3)
-      Not there (yet). `web read`/`web screenshot` to see the page; a longer TIMEOUT; check the
-      exact text (case matters) or wait for a selector instead.
-  failed to load URL: MESSAGE (exit 1)
-      DNS, connection, TLS: check the address. The page shown is still the one before (its
-      address and title follow the message).
-  failed to load URL: Unacceptable TLS certificate (checked against this sandbox's clock, ...)
-      Certificates are checked against the sandbox's clock; when it is days off, some sites
-      fail. Real (example.com's "Learn more" link):
-        $ web click 1
-        failed to load https://www.iana.org/help/example-domains: Unacceptable TLS certificate (checked against this sandbox's clock, 2026-10-19 09:10 UTC)
-        https://example.com/
-        Example Domain
-      A browser started with --ignore-tls-errors skips the check: web close, then
-      `web --ignore-tls-errors open URL` (only for reading; do not send secrets that way).
-  failed to load URL: Unacceptable TLS certificate (...); web proxy ca FILE trusts ...
-      Also a proxy that reads HTTPS, or a server with its own certificate authority: trust that
-      authority with `web proxy ca FILE` (see web --agent-help proxy).
-  the proxy ... wants a user and password / refused the user and password given (407)
-      web proxy 'http://USER:PASSWORD@HOST:PORT' (see web --agent-help proxy).
-  JavaScript error: ... (exit 1)
-      Fix the script; `Unsupported result type`: eval returned a Promise or a DOM object (use
-      run, return plain data).
-  the script has not finished within S s (exit 3)
-      `web run --timeout S` with a larger S, or make the script return sooner.
-  the page's process ended (crashed | out of memory) (in web info)
-      `web reload`. A page too heavy for the sandbox may keep failing.
-  the browser went away before answering (did it crash? `gui logs web`)
-      The browser crashed: the next `web` command starts a new one (cookies kept on disk).
-  web: starting the browser "web" (its first start on this computer compiles it: about 20 s)...
-      Normal on the first start: wait.
-  paused: N requests paused, waiting for the agent (exit 6)
-      web intercept list / send / drop / respond, or web intercept off.
-  challenge: KIND: WHAT (...) (the last line of an open, back, click... that loaded a page)
-      A robot check stands in front of the page: `web challenge solve`, then read.
-  still there after S s and N clicks: KIND: ... (exit 3, web challenge solve)
-      The check did not let the browser through: `web screenshot` to see it; try once more
-      later, `web identity new` (another machine), or another site (`web search` moves on).
-  KIND: a picture puzzle / refused (exit 1, web challenge solve)
-      recaptcha-images, hcaptcha-images, datadome, duckduckgo-anomaly: solve it by looking
-      (`web screenshot`, `web click X Y`); cloudflare-block, google-sorry, blocked: nothing on the
-      page passes it.
+  nothing matches "X" (4)           `web read` again (the page changed) and use the new [N] or a
+                                    CSS selector; inside an iframe: a picture, `web click X Y`
+  not found in time: text X (3)     not there (yet): read or screenshot; a longer TIMEOUT; the
+                                    exact text (case matters); or wait for a selector
+  failed to load URL: MESSAGE (1)   DNS, connection, TLS: check the address; the page before stays
+  ... Unacceptable TLS certificate (checked against this sandbox's clock, ...) (1)
+                                    the clock may be days off: `web close`, then
+                                    `web --ignore-tls-errors open URL` (for reading; send no
+                                    secrets so); a proxy's own authority: `web proxy ca FILE`
+  failed to load URL: Frame load interrupted (1, after a click)
+                                    a download: the file went to ~/Downloads (`web logs`)
+  JavaScript error: ... (1)         fix the script; "Unsupported result type": a Promise or a DOM
+                                    object, so use run and return plain data
+  the script has not finished within S s (3)    `web run --timeout S` with a larger S
+  the page's process ended (crashed | out of memory) (web info)    `web reload`
+  the browser went away before answering        it crashed: the next command starts a new one
+  web: starting the browser "web" (... about 20 s)...           the first start: wait
+  paused: N requests paused, waiting for the agent (6)          web intercept list|send|drop|respond, or off
+  the page was discarded after web map --probe (web info)       normal: `web reload` or `web open URL`
+  web map --probe is trying the page (its network sealed) (1)   wait until it ends
+  web map: web intercept is on / the page is still loading / no page (1)
+                                    `web intercept off` / `web wait load` / `web open URL`
+  challenge: KIND: WHAT (last line of an open, click... that loaded a page)   `web challenge solve`
+  still there after S s and N clicks: KIND (3, solve)   `web screenshot`; later once more,
+                                    `web identity new`, or another site
+  KIND: a picture puzzle / refused (1, solve)   a puzzle: look, `web click X Y`; refused: nothing passes
+  the proxy ... wants a user and password (407, 1)   `web proxy 'http://USER:PASSWORD@HOST:PORT'`
 
-Sites that do not work: those that need WebAssembly (some robot checks among them) stay on an
-empty page; video, audio, WebGL, WebRTC and PDF viewing are not there. Very script-heavy
-applications are slow: use longer timeouts, or the site's API (devtools, then curl).
+Sites that do not work: those that need WebAssembly (some robot checks too) stay empty; no video,
+audio, WebGL, WebRTC or PDF viewing. Very script-heavy applications are slow: longer timeouts, or
+the site's API (devtools, then curl).
 
 ## recipes: whole tasks
 
-Log in, then check it worked
-  web open https://the-internet.herokuapp.com/login
-  web read                                   # find the fields: [1] username, [2] password
-  web type tomsmith 1
-  web type 'SuperSecretPassword!' 2
-  web click Login                            # waits for the page after it
-  web wait text 'Secure Area' 10 && echo logged-in
-  (the cookies stay in the browser: later commands are logged in)
-
-Search the web and read the results
-  web search 'wpe webkit'                    # DuckDuckGo, else Bing, Google, Brave
-  web read 4000
-  # a site behind a robot check (web open ends with "challenge: ..."):
-  web open https://site.example/page; web challenge solve; web read
-  # or on the site's own search box:
-  web read | grep -n 'input'                 # find the box, e.g. [2] input text q:
+Search the web, or a site's own search box
+  web search 'wpe webkit'; web read 4000
+  web read | grep -n 'input'                   # the box, e.g. [2] input text q:
   web type 'wireless mouse' 2; web key Enter
   web wait selector '.results' 15; web read
 
 Fill a form with radios, checkboxes, a select and a textarea
   web read
-  web type 'Kim' 1                           # text field [1]
-  web click 5                                # a radio, or its label: web click 'Medium'
-  web click 7                                # a checkbox (click again to uncheck)
-  web select 9 'Express'                     # a <select>, by option text or value
-  web type 'Leave at the door' 12            # a textarea
-  web read | grep checked                    # [5] radio size (checked): Medium ...
-  web eval 'new FormData(document.forms[0]).getAll("topping").join(",")'    # bacon
+  web type 'Kim' 1; web click 'Medium'; web click 7       # a text field, a radio, a checkbox
+  web select 9 'Express'; web type 'Leave at the door' 12
+  web read | grep checked                      # [5] radio size (checked): Medium ...
   web click 'Submit order'
 
-Replace what a field holds
-  web click 3; web key ctrl+a; web type 'new value'
+See a page's links and forms before acting (nothing sent)
+  web map --no-resources                       # links, forms with their parameters, patterns
+  web map --kind form                          # q  text, required, maxlength 50 ...
+  web map --probe --kind request,route --json -o /tmp/api.json     # what its buttons would send
+  web reload                                   # the probe discarded the page
 
 Scrape a list or table into JSON
   web run - '.product' <<'EOF'
@@ -1078,10 +672,10 @@ Scrape a list or table into JSON
 Go through pages of results
   for page in 1 2 3; do
     web read > /tmp/page$page.txt
-    web click 'Next' || break                # exit 4 when there is no Next
-  done                                       # (the "clicked" JSON says which link it took)
+    web click 'Next' || break                  # exit 4 when there is no Next
+  done
 
-Load everything on an infinite-scroll page (prints how many items there are in the end)
+Load everything on an infinite-scroll page (prints how many items there are)
   web run --timeout 300 - '.item' <<'EOF'
   let n = document.querySelectorAll(args[0]).length;
   for (let round = 0; round < 50; round++) {
@@ -1098,27 +692,17 @@ Load everything on an infinite-scroll page (prints how many items there are in t
   }
   return n;
   EOF
-  (Scrolling straight to the end again, without moving away first, often loads nothing more:
-  the page's trigger only fires when its marker comes into view.)
-
-Make sure a click hit the right thing
-  web click 640 220 --screenshot /tmp/before.png    # the ring shows where it goes in
-  web screenshot /tmp/after.png                     # and what came of it
-  (the JSON after "clicked" also names the element: tag, text, href)
 
 Wait for a single-page application
   web open https://app.example.com/dashboard
-  web wait gone '.spinner' 30; web wait selector 'table tbody tr' 30
-  web read
+  web wait gone '.spinner' 30; web wait selector 'table tbody tr' 30; web read
 
 Find the API behind a page, then call it directly
   web devtools on
   web open https://shop.example.com/search?q=mouse
-  web network --type fetch                   # the JSON calls
-  web network show 12                        # address, headers, query, response
-  web network body 12 > /tmp/results.json
-  web network export 12 -o /tmp/call.sh      # a curl command with the cookies; edit and run
-  sh /tmp/call.sh
+  web network --type fetch                     # the JSON calls
+  web network show 12; web network body 12 > /tmp/results.json
+  web network export 12 -o /tmp/call.sh; sh /tmp/call.sh      # curl with the cookies; edit it
 
 Call the site's API as the logged-in page (cookies included)
   web run - <<'EOF'
@@ -1126,43 +710,31 @@ Call the site's API as the logged-in page (cookies included)
   return { status: r.status, body: await r.json() };
   EOF
 
-Mock an API response to test the page
+Mock an API response
   web intercept on api/prices --type fetch
-  web reload                                 # exit 6 if the fetch paused during the load
-  web intercept wait 30                      # it is paused (at once if it already was)
+  web reload                                   # exit 6 if the fetch paused during the load
+  web intercept wait 30
   web intercept respond api/prices --body '{"price": 0}' --mime application/json
-  web wait load; web read
-  web intercept off                          # when done: nothing pauses any more
+  web wait load; web read; web intercept off
 
 Block requests (ads, trackers, a broken script)
   web intercept on doubleclick analytics --type script,xhr,fetch,image
-  web open https://news.example.com
-  status=$?
-  while [ $status = 6 ]; do                  # 6: some paused; drop them, wait for the page
+  web open https://news.example.com; status=$?
+  while [ $status = 6 ]; do                    # 6: some paused; drop them, wait for the page
     web intercept drop all >/dev/null; web wait load >/dev/null; status=$?
   done
-  web intercept off                          # or what the page asks for later waits forever
+  web intercept off                            # else what the page asks for later waits forever
 
-Add a header or a token for one host
-  web header set Authorization 'Bearer TOKEN' --host api.example.com
-  web reload
-
-Look like a phone
-  web ua iphone; web resize 390x844; web reload
-
-Two accounts at once
-  web -n alice open https://site.example/login   # each name: its own cookies
-  web -n bob open https://site.example/login
-
-Download a file
-  The click ends with exit 1, "failed to load URL: Frame load interrupted": that is the browser
-  handing the address to its download; the file goes to the browser's ~/Downloads (real):
+Download a file (real)
   $ web click 'Download data'
-  failed to load http://127.0.0.1:8001/data.bin: Frame load interrupted
-  http://127.0.0.1:8001/dl.html
-  Files
+  failed to load http://127.0.0.1:8001/data.bin: Frame load interrupted      <- handed to the download
+  ...
   $ web logs | grep downloading
   wpe-browser: downloading to /root/Downloads/data.bin
 
-Pages on disk
-  web open /tmp/report.html                  # an absolute path: file://
+One-liners
+  web header set Authorization 'Bearer TOKEN' --host api.example.com; web reload   # a token
+  web ua iphone; web resize 390x844; web reload                                    # a phone
+  web -n alice open URL; web -n bob open URL                     # two accounts, own cookies
+  web click 640 220 --screenshot /tmp/at.png; web screenshot /tmp/after.png        # where, what
+  web open /tmp/report.html                                      # a page on disk (file://)

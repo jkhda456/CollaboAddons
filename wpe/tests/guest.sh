@@ -364,11 +364,44 @@ step pxlog       cat $OUT/proxy.log
 step pxauthlog   cat $OUT/proxy-auth.log
 step pxseen      curl -s "$SEEN?clear=1"
 step pxcaps      web --capabilities
+# web map: where the page can go and what it can send, with nothing sent — the server lists every
+# request that reaches it (/api/hits): none may come while a map is made, nor later from what a
+# probe set off (its page is discarded: the "analytics" of map-site.js never reach the server)
+HITS=http://127.0.0.1:8000/api/hits
+step mpblank     web -n mp map
+step mpopen      web -n mp open http://127.0.0.1:8000/map.html 180
+step mpcookie    web -n mp cookie set 'session=abc; Max-Age=600'
+step mphits0     curl -s "$HITS?clear=1"
+step mpmap       web -n mp map
+step mpjson      web -n mp map --json -o $OUT/map.json
+step mpxml       web -n mp map --xml -o $OUT/map.xml
+step mpfilter    web -n mp map --kind form --method POST
+step mpbad       web -n mp map --nope
+step mphits1     curl -s "$HITS?clear=1"
+step mpprobe     web -n mp map --probe --risky
+sleep 3
+step mphits2     curl -s "$HITS?clear=1"
+step mpinfo      web -n mp info
+step mpcookies   web -n mp cookie list http://127.0.0.1:8000/
+step mphistory   web -n mp history 5
+step mpreload    web -n mp reload 120
+step mphits3     curl -s "$HITS?clear=1"
+step mpprobejson web -n mp map --probe --json -o $OUT/probe.json
+sleep 3
+step mphits4     curl -s "$HITS?clear=1"
+step mpafter     web -n mp open http://127.0.0.1:8000/second.html 120
+sleep 3
+step mphits5     curl -s "$HITS"
+step mpintercept sh -c 'web -n mp intercept on nothing-at-all >/dev/null; web -n mp map --probe; s=$?; web -n mp intercept off >/dev/null; exit $s'
+step mpkeep      sh -c 'web -n mp open http://127.0.0.1:8000/map.html 120 >/dev/null && web -n mp map --probe --clicks 3 --keep-page && web -n mp url'
+step mpclose     web -n mp close
 step close       web close
 sleep 2
 step gone        web list
-# the guide for agents (web --agent-help): all of it, topics, a part by its first letters; no browser starts
+# the guide for agents (web --agent-help): the short one, all of it, topics, a part by its first
+# letters; no browser starts
 step agenthelp   web --agent-help
+step agentall    web --agent-help all
 step agenttopics web --agent-help topics
 step agentparts  web --agent-help net inter
 step agentcmd    web -n helponly agent-help act

@@ -178,8 +178,11 @@ check("history", contains=("index.html", "second.html", "/headers", "Second"))
 check("historyq", contains=("second.html",), absent=("/headers",))
 check("close", contains=("closing",))
 check("gone", contains=("no browser is running",))
-check("agenthelp", contains=("The rules that matter most", "## start:", "## recipes:", "language: 한국어 too",
-                              "web intercept respond", "only after a `web read`"))
+check("agenthelp", contains=("The rules that matter most", "A session (real output)", "only after a `web read`",
+                              "web --agent-help all", "web map --probe", "recipes "),
+      absent=("## start:", "## recipes:"))
+check("agentall", contains=("The rules that matter most", "## start:", "## map:", "## recipes:", "Claude 한글",
+                            "web intercept respond", "What the probe guarantees"))
 check("agenttopics", contains=("start       how the browser works", "intercept ", "recipes "), absent=("## ",))
 check("agentparts", contains=("## network:", "## intercept:", "web network export"),
       absent=("## start:", "## recipes:", "The rules that matter most"))
@@ -187,7 +190,7 @@ check("agentcmd", contains=("## act:", "KimLee", "ctrl+a"), absent=("## wait:",)
 check("agentproxy", contains=("## proxy:", "web proxy ca FILE", "socks5://agent:****@"), absent=("## errors:",))
 check("agentbad", 2, contains=('no topic "nope"', "web --agent-help topics"))
 check("agentnone", contains=("no browser is running",))
-check("helpline", contains=("web --agent-help [TOPIC...]",))
+check("helpline", contains=("web --agent-help [TOPIC...|all]",))
 check("history2", contains=("second.html",))
 check("uastart", contains=("user agent: firefox",))
 check("optrunning", contains=("X-Late: 1", "languages: en"))
@@ -727,6 +730,118 @@ def proxy_ok():
         problems.append(f"pxcaps: {e}")
     return problems
 
+
+# web map
+check("mpblank", 1, contains=("no page",))
+check("mpmap", contains=("/search?q={q}&cat={cat}", 'q  text, required, maxlength 50, "검색어"', "all | books | music",
+                         'csrf  hidden, = "tok123"', "/api/any?form=draft", 'draft  submit, optional, = "1"',
+                         "multipart/form-data: doc=<file>; title={title}", "canonical", "/map.html?page=2", "[after 3600 s]",
+                         "http://127.0.0.1:8000/item/{n}", "mailto:someone@example.com", "/api/beacon?ping=1", "lazy",
+                         'a "Back home" in body > iframe', 'a "Menu one" (hidden)', "stylesheet        loaded",
+                         "nothing clicked, nothing sent", "/vote?id=7&how=up  [does something: vote]"),
+      absent=("declared true", "javascript:", "#top"))
+check("mpjson", contains=("map.json: ", "as json"))
+check("mpxml", contains=("map.xml: ", "as xml"))
+check("mpfilter", contains=("/api/any?form=signup", "/api/any?form=upload"), absent=("/search?q=", "/item/7", "net.css"))
+check("mpbad", 2, contains=("unknown word --nope",))
+check("mpprobe", contains=("nothing sent", "the page was discarded after", "/spa/route-a", "history.pushState",
+                           "new-window", "/popup.html?x=1", "script-navigation", "/js-link?id=5", "/item/31", "/item/32",
+                           "PUT   fetch", "http://localhost:8000/api/any?from=cors", "CORS preflight: answered here",
+                           "/api/any?from=xhr", "/api/beacon?from=beacon", "websocket", "ws://127.0.0.1:8000/ws2",
+                           "sync-xhr", "failed at once", "DELETE", "/api/any?item=31", 'confirm "Delete item 31?"',
+                           "X-Token: abc", '{"k":"v","n":1}', "/search?q={q}&cat={cat}", "as the probe filled it",
+                           "query q ← \"검색어\" input#q", "body keyword ← input#kw", "query suggest ← input#suggest",
+                           '{"keyword":"{keyword}","page":1}', "name={name}&email={email}&csrf=tok123", "/api/any?logout=1",
+                           "/menu/three", "revealed", "likely the page's own", "localStorage and sessionStorage was put back",
+                           "1 cookie the page's scripts changed in this browser was put back"),
+      absent=("not tried", "%40example.com"))
+check("mpinfo", contains=("discarded after web map --probe",))
+check("mpcookies", contains=("session=abc",))
+check("mphistory", absent=("route-a",))
+check("mpprobejson", contains=("probe.json: ", "as json", "nothing sent"))
+check("mpintercept", 1, contains=("web intercept is on",))
+check("mpkeep", contains=("was kept", "http://127.0.0.1:8000/map.html"))
+check("mpclose")
+
+
+def map_ok():
+    problems = []
+    for name in ("mphits1", "mphits2", "mphits4"):
+        try:
+            hits = json.loads(get(name, "out") or "null")
+        except ValueError as e:
+            problems.append(f"{name}: {e}")
+            continue
+        if hits != []:
+            problems.append(f"{name}: the server got {hits} while a map was made (nothing may be sent)")
+    try:
+        after = json.loads(get("mphits5", "out") or "null") or []
+        stray = [h for h in after if h["path"] not in ("/second.html", "/favicon.ico")]
+        if stray or not after:
+            problems.append(f"after the probe's page was discarded: {after}")
+    except ValueError as e:
+        problems.append(f"mphits5: {e}")
+    try:
+        import xml.etree.ElementTree as ET
+        m = json.load(open(os.path.join(OUT, "map.json"), encoding="utf-8"))
+        x = ET.parse(os.path.join(OUT, "map.xml")).getroot()
+        if m.get("mode") != "static" or len(m["entries"]) != len(x.findall("entry")) or not m["entries"]:
+            problems.append(f"map.json/map.xml: {m.get('mode')}, {len(m['entries'])} entries vs {len(x.findall('entry'))}")
+        form = next((e for e in m["entries"] if e.get("kind") == "form" and "/search" in e["url"]), None)
+        if not form or form.get("template") != "http://127.0.0.1:8000/search?q={q}&cat={cat}" \
+                or [p["name"] for p in form.get("params", [])] != ["q", "cat"] or not form["params"][0].get("required"):
+            problems.append(f"map.json: the search form is {form}")
+        xform = next((e for e in x.findall("entry") if e.get("kind") == "form" and e.find("template") is not None), None)
+        if xform is None or xform.find("param").get("name") != "q" or len(xform.find("param").findall("option")) != 0 \
+                or len([o for p in xform.findall("param") for o in p.findall("option")]) != 3:
+            problems.append("map.xml: the search form's params")
+        p = json.load(open(os.path.join(OUT, "probe.json"), encoding="utf-8"))
+        if p.get("mode") != "probe" or p["probe"]["page"] != "discarded" or p["sent"] != 0:
+            problems.append(f"probe.json: {p.get('mode')} {p.get('probe')}")
+        kinds = {e["kind"] for e in p["entries"]}
+        for kind in ("route", "new-window", "script-navigation", "form-submit", "fetch", "beacon", "websocket", "sync-xhr"):
+            if kind not in kinds:
+                problems.append(f"probe.json has no {kind}")
+        js = next((e for e in p["entries"] if "from=jsform" in e["url"]), {})
+        if js.get("body", {}).get("template") != '{"keyword":"{keyword}","page":1}' or js.get("mapped", [{}])[0].get("source") != "input#kw" \
+                or js.get("inFrame"):
+            problems.append(f"probe.json: the script's form {js}")
+        signup = next((e for e in p["entries"] if e["kind"] == "form-submit" and "form=signup" in e["url"]), {})
+        if "name={name}&email={email}&csrf=tok123&agree=yes" not in signup.get("body", {}).get("template", ""):
+            problems.append(f"probe.json: the signup form {signup.get('body')}")
+        if not any(s["why"] == "risky" for s in p["skipped"]):
+            problems.append("probe.json: the logout button was tried without --risky")
+    except (OSError, ValueError, KeyError, StopIteration, AttributeError) as e:
+        problems.append(f"map files: {e!r}")
+    return problems
+
+
+def guide_ok():
+    """The short guide stays short (an agent reads it first, whole); every topic it names is in `all`"""
+    problems = []
+    short, whole, topics = (get(n, "out") or "" for n in ("agenthelp", "agentall", "agenttopics"))
+    if len(short.encode()) > 6000:
+        problems.append(f"the short guide is {len(short.encode())} bytes (at most 6000)")
+    if not whole.startswith(short) or len(whole) < 5 * len(short):
+        problems.append("all does not start with the short guide and go on")
+    names = [line.split()[0] for line in topics.splitlines() if line.startswith("  ")]
+    if len(names) < 15:
+        problems.append(f"topics: {names}")
+    for name in names:
+        if f"\n## {name}:" not in whole:
+            problems.append(f"no topic {name} in all")
+        if not re.search(rf"^  {re.escape(name)} ", short, re.M):
+            problems.append(f"the short guide does not name the topic {name}")
+    return problems
+
+
+problems = guide_ok()
+print(f"{'ok  ' if not problems else 'FAIL'} agent guide{': ' + '; '.join(problems) if problems else ''}")
+failed += bool(problems)
+
+problems = map_ok()
+print(f"{'ok  ' if not problems else 'FAIL'} map: nothing sent, files{': ' + '; '.join(problems) if problems else ''}")
+failed += bool(problems)
 
 problems = proxy_ok()
 print(f"{'ok  ' if not problems else 'FAIL'} proxy logs{': ' + '; '.join(problems) if problems else ''}")

@@ -24,7 +24,7 @@
                          'beacons': 'beacon', pings: 'ping', message: 'websocket', messages: 'websocket' };
     // what the network process holds (CollaboNetIntercept.h's bits)
     const NET = { REQUEST: 1, RESPONSE: 2, BODY: 4, WS_HANDSHAKE: 8, WS_SENT: 16, WS_RECEIVED: 32,
-                  PAGE_REQUESTS: 64, PAGE_RESPONSES: 128, RECORD: 256 };
+                  PAGE_REQUESTS: 64, PAGE_RESPONSES: 128, RECORD: 256, SEAL: 512 };
     // web --capabilities says the same (web.c): what a client can count on
     const PROTOCOL = 2;
 
@@ -50,6 +50,9 @@
     const netTasks = new Map();            // its data task: the record of the hop it is on
     const netSockets = new Map();          // its WebSocket: the record
     const workerSources = new Map();       // "target requestId": where a service worker's answer came from
+    // web map --probe: the network sealed — whatever the page would send is held and recorded here
+    // (never sent), and dropped when the probe ends: {step, held: Map(netId → decision), items, ...}
+    let probe = null;
 
     // ── talking to the inspector ─────────────────────────────────────────────────────────────
 
@@ -1425,6 +1428,9 @@
     // record of its own, which the inspector's later word about it joins (adopt).
 
     function netMask() {
+        // a probe: every request, preflight and preconnect, every handshake and message sent
+        if (probe)
+            return NET.REQUEST | NET.WS_HANDSHAKE | NET.WS_SENT | NET.SEAL | (recording ? NET.RECORD : 0);
         if (!recording)
             return 0;
         let mask = NET.RECORD;
@@ -1475,6 +1481,8 @@
         else if (kind === 'E') {
             const space = rest.indexOf(' ');
             const id = rest.slice(0, space), event = JSON.parse(rest.slice(space + 1));
+            if (probe)
+                return probeHold(id, event);
             const handler = { request: netRequest, response: netResponse, websocket: netHandshake, message: netMessage }[event.type];
             if (handler)
                 handler(id, event);
@@ -1484,6 +1492,12 @@
     }
 
     function netForget(id) {
+        if (probe && probe.held.has(id)) {
+            probe.held.delete(id);
+            const item = probe.items.find(i => i.netId === id);
+            if (item)
+                item.gone = true;
+        }
         for (const held of [...paused.values()]) {
             if (held.via === 'net' && held.netId === id)
                 letGo(held, 'gone (canceled before it was decided: the page or its worker gave it up)');
@@ -1727,6 +1741,77 @@
                 r.bodyError = 'a ' + (r.net && r.net.worker === 'shared' ? 'shared' : 'service') + ' worker\'s response: its body is not kept (web intercept on --stage body shows it)';
             end(r, undefined);
         }
+    }
+
+    // ── web map --probe: the page's network sealed ──────────────────────────────────────────
+    // The network process holds everything (netMask: SEAL), and gives it all here: what the probe's
+    // clicks would have sent is recorded as it is (method, address, headers, body) and kept from
+    // going. What the page would wait on forever is answered at once, still with nothing sent: a
+    // synchronous XMLHttpRequest fails (the page's thread waits for it), a preconnect fails, a CORS
+    // preflight is answered here as a server allowing it would (so that the request it is for comes
+    // too, and is held), a message the page sends over a WebSocket open already is dropped (the next
+    // waits behind it), one it receives goes on. The rest waits until the probe ends (probeEnd): the
+    // requests and handshakes fail.
+
+    const PROBE_ITEMS = 3000, PROBE_BODY = 256 * 1024;
+
+    function preflightAnswer(event) {
+        const h = event.headers || {};
+        const origin = header(h, 'origin');
+        const headers = {
+            'Access-Control-Allow-Origin': origin || '*',
+            'Access-Control-Allow-Methods': header(h, 'access-control-request-method') || 'GET, POST, PUT, PATCH, DELETE',
+            'Access-Control-Allow-Headers': header(h, 'access-control-request-headers') || '*',
+            'Access-Control-Max-Age': '0', // not kept: a later real request asks the server itself
+            'Content-Length': '0',
+        };
+        if (origin)
+            headers['Access-Control-Allow-Credentials'] = 'true';
+        return { action: 'respond', status: 204, statusText: 'No Content', mimeType: 'text/plain', headers, body: '' };
+    }
+
+    function probeHold(id, event) {
+        const c = event.context || {};
+        const item = { netId: id, step: probe.step, at: Date.now(), type: event.type, url: event.url || '',
+                       method: event.type === 'request' ? event.method || 'GET' : event.type === 'websocket' ? 'GET' : null,
+                       headers: event.headers || {}, kind: c.kind || '', destination: c.destination || '', frame: c.frame || '',
+                       parentFrame: c.parentFrame || '',
+                       mainFrame: !!c.mainFrame, keepalive: !!c.keepalive, worker: c.worker || '', preconnect: !!event.preconnect,
+                       hop: event.hop || 0 };
+        if (event.body !== undefined) {
+            item.body = event.body.length > PROBE_BODY * 4 / 3 ? event.body.slice(0, Math.floor(PROBE_BODY * 4 / 3 / 4) * 4) : event.body;
+            item.bodySize = base64Size(event.body);
+            item.bodyCut = item.body.length < event.body.length;
+        }
+        if (event.bodyFromFiles)
+            item.bodyFromFiles = true;
+        if (event.type === 'message') {
+            item.direction = event.direction;
+            item.opcode = event.opcode;
+            item.encoding = event.encoding;
+            item.data = typeof event.data === 'string' && event.data.length > PROBE_BODY ? event.data.slice(0, PROBE_BODY) : event.data;
+            item.size = event.size;
+        }
+        if (probe.items.length < PROBE_ITEMS)
+            probe.items.push(item);
+        else
+            probe.dropped++;
+        probe.last = item.at;
+        probe.count++;
+        // a message the page sends: not sent, at once (the next one waits behind a held one, unseen)
+        if (event.type === 'message')
+            return netDecide(id, event.direction === 'send' ? { action: 'drop' } : {});
+        if (event.type !== 'request' && event.type !== 'websocket')
+            return netDecide(id, {}); // a response of what went before the seal
+        if (event.preconnect || c.kind === 'sync') {
+            item.answered = event.preconnect ? 'failed (a preconnect)' : 'failed at once (a synchronous request: the page waits for it)';
+            return netDecide(id, { action: 'fail', error: 'Cancellation' });
+        }
+        if (c.kind === 'preflight') {
+            item.answered = 'answered here (a CORS preflight): the request it is for comes next';
+            return netDecide(id, preflightAnswer(event));
+        }
+        probe.held.set(id, { action: 'fail', error: 'Cancellation' });
     }
 
     // ── what is paused, for programs (intercept list --json, show N --json, body N) ──────────
@@ -2715,6 +2800,53 @@
         },
         takeNetOutbox() {
             return netOutbox.splice(0).join('\n');
+        },
+        // whether it knows of the network process (told by netConnected)
+        netKnown() {
+            return net.connected ? '1' : '0';
+        },
+        // web map --probe: seal the network (netSettled says when the network process has it)
+        probeStart() {
+            probe = { step: 0, held: new Map(), items: [], count: 0, dropped: 0, last: 0 };
+            netConfigure();
+            return net.connected ? 'T' + net.serial : 'N';
+        },
+        // what the probe does now (0: before its first click) — what comes is set down to it
+        probeStep(step) {
+            if (probe)
+                probe.step = +step || 0;
+        },
+        // "COUNT LAST": how many came, when the last one did (ms since 1970)
+        probeState() {
+            return probe ? probe.count + ' ' + probe.last : '0 0';
+        },
+        probeItems() {
+            if (!probe)
+                return '[]';
+            return JSON.stringify({ items: probe.items, dropped: probe.dropped, held: probe.held.size });
+        },
+        // the probe is over: what waits fails (requests) or is not sent (messages); the network as before
+        probeEnd() {
+            if (!probe)
+                return '0';
+            const held = probe.held.size;
+            for (const [id, decision] of probe.held)
+                netDecide(id, decision);
+            probe = null;
+            netConfigure();
+            return String(held);
+        },
+        // web map: what the page loaded (the developer tools' records of its page), as JSON
+        mapRecords() {
+            const page = pages[pages.length - 1];
+            const list = records.filter(r => !page || r.har.pageref === page.id).slice(-2000);
+            return JSON.stringify(list.map(r => {
+                const h = r.har, post = h.request.postData;
+                return { id: r.id, method: h.request.method, url: h.request.url, type: typeOf(r), status: h.response.status || 0,
+                         mime: h.response.content.mimeType || '', size: h.response.content.size || 0, failed: h.response._error || '',
+                         done: !!r.done, tags: tagsOf(r),
+                         postData: post ? { mimeType: post.mimeType || '', text: (post.text || '').slice(0, 64 * 1024), encoding: post.encoding || '' } : null };
+            }));
         },
         // "1" once the network process has taken the latest settings (or there is none to take them)
         netSettled() {

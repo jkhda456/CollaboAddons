@@ -30,8 +30,8 @@ static const char *help_text =
     "(it shows on the guest's display as the program NAME, `web` by default: gui list, gui screenshot).\n"
     "\n"
     "usage: web [-n NAME] [BROWSER OPTION...] COMMAND [ARG...]\n"
-    "       web --agent-help [TOPIC...]   a guide for agents: how to work with it, real examples,\n"
-    "                                     pitfalls, recipes (web --agent-help topics)\n"
+    "       web --agent-help [TOPIC...|all]   a guide for agents: a short one with real examples;\n"
+    "                                         a TOPIC in full (web --agent-help topics); all of it\n"
     "\n"
     "Pages\n"
     "  open URL [TIMEOUT]       load a page (words: a web search); waits until it has loaded; a\n"
@@ -61,6 +61,24 @@ static const char *help_text =
     "                           page as the body of an async function: `return` gives the result\n"
     "                           (JSON), `await` waits (up to S seconds, 120), `args` holds the ARGs\n"
     "  screenshot [FILE] [--max-width N]   the page as PNG (default /tmp/NAME.png)\n"
+    "\n"
+    "Map: where the page can go and what it can send, listed with nothing sent\n"
+    "  map [--json | --xml] [-o FILE]   every link, form (each parameter: type, required, choices,\n"
+    "                           limits, label; GET as a URL template, POST as a body), frame, hint\n"
+    "                           (canonical, next, prefetch), request and resource it loaded,\n"
+    "                           addresses alike but for a number (patterns); read only\n"
+    "  map --probe [--clicks N] [--time S] [--settle MS] [--similar N] [--risky] [--keep-page]\n"
+    "                           also tries each thing on the page (clicks, types into, submits it\n"
+    "                           with its fields filled) with the network sealed: every request,\n"
+    "                           CORS preflight, WebSocket handshake and message the page's scripts\n"
+    "                           make is held and never sent; navigations, new windows and routes\n"
+    "                           (history.pushState) are stopped and listed; which field fills which\n"
+    "                           parameter (query, JSON body, form body). The page is discarded\n"
+    "                           after (nothing it kept back can go later; web reload) unless\n"
+    "                           --keep-page; its cookies and storage are put back. N clicks: 60,\n"
+    "                           S: 120 s; similar ones: 3 of each kind; logout-like ones: --risky\n"
+    "  ... --method M[,M] --kind navigation|request|resource|other|KIND[,..] --same-origin\n"
+    "      --no-resources --text TEXT   which entries are listed\n"
     "\n"
     "Acting (TARGET: a number from `web read`, a CSS selector, or a link's or button's text)\n"
     "  click TARGET | X Y       click (waits for a page it opens); also dblclick, rightclick\n"
@@ -255,7 +273,17 @@ static const char *capabilities_json =
     "   \"scope\": \"every request of one browser (-n NAME): pages, frames, workers, WebSockets, downloads, tz auto\",\n"
     "   \"runtime\": \"changes apply at once; loads under way are stopped\",\n"
     "   \"ca\": {\"formats\": [\"pem\", \"der\"], \"from\": \"the next TLS connection\", \"clear\": \"one used already stays trusted until the browser restarts\"},\n"
-    "   \"notSupported\": [\"PAC files (proxy auto-config)\", \"a proxy per URL scheme\"]}\n"
+    "   \"notSupported\": [\"PAC files (proxy auto-config)\", \"a proxy per URL scheme\"]},\n"
+    " \"map\": {\"version\": 1, \"commands\": [\"map\", \"map --probe\"], \"formats\": [\"text\", \"json\", \"xml\"],\n"
+    "   \"categories\": [\"navigation\", \"request\", \"resource\", \"other\"],\n"
+    "   \"states\": [\"declared\", \"loaded\", \"loading\", \"failed\", \"lazy\", \"hint\", \"mentioned\", \"revealed\", \"would\", \"held\"],\n"
+    "   \"probe\": {\"sent\": \"nothing: every request (preflights, beacons, pings, WebSocket handshakes and messages sent, preconnects)"
+    " is held at the network process and failed, no DNS prefetch; navigations and new windows stopped\",\n"
+    "     \"actions\": [\"click\", \"type\", \"submit\", \"change\"], \"fields\": \"filled with marks; mapped: which field fills which"
+    " query, body or path parameter\", \"dialogs\": \"confirm: OK, prompt: its default\",\n"
+    "     \"after\": \"the page is discarded (--keep-page keeps it); cookies, localStorage and sessionStorage put back\",\n"
+    "     \"options\": [\"--clicks\", \"--time\", \"--settle\", \"--similar\", \"--risky\", \"--keep-page\"]},\n"
+    "   \"filters\": [\"--kind\", \"--method\", \"--same-origin\", \"--no-resources\", \"--text\"], \"output\": [\"--json\", \"--xml\", \"-o FILE\"]}\n"
     "}\n";
 
 static const char *name = "web";
@@ -704,12 +732,15 @@ static int cmd_screenshot(int argc, char **argv)
     return status;
 }
 
-/* web --agent-help [TOPIC...]: the guide (agent-help.txt), or the parts of it named — a part starts
- * with a line "## NAME: TITLE", and a NAME's first letters name it too — or `topics`: the list */
+/* web --agent-help [TOPIC...]: the guide (agent-help.txt). Alone, its short part (what comes
+ * before the first topic: kept small, it is what an agent reads first); the parts named — a part
+ * starts with a line "## NAME: TITLE", and a NAME's first letters name it too; `topics`: the list;
+ * `all`: the whole of it */
 static int agent_help(int argc, char **argv)
 {
-    if (!argc) {
-        fputs(agent_help_txt, stdout);
+    if (!argc || (argc == 1 && !strcmp(argv[0], "all"))) {
+        const char *first = strstr(agent_help_txt, "\n## ");
+        fwrite(agent_help_txt, 1, argc || !first ? strlen(agent_help_txt) : (size_t)(first - agent_help_txt + 1), stdout);
         return 0;
     }
     int listing = argc == 1 && !strcmp(argv[0], "topics");
@@ -735,7 +766,7 @@ static int agent_help(int argc, char **argv)
             die(2, "no topic \"%s\" in the guide (web --agent-help topics lists them)", argv[i]);
     }
     if (listing)
-        printf("(web --agent-help TOPIC... prints those parts; web --agent-help, all of it)\n");
+        printf("(web --agent-help TOPIC... prints those parts; web --agent-help, the short guide; web --agent-help all, everything)\n");
     return 0;
 }
 
@@ -871,6 +902,11 @@ int main(int argc, char **argv)
         return cmd_watch(count, words);
     } else if ((!strcmp(command, "network") || !strcmp(command, "net")) && count == 4 && !strcmp(words[1], "body")) {
         words[3] = absolute(words[3]); /* the browser writes it */
+    } else if (!strcmp(command, "map")) {
+        for (int j = 1; j + 1 < count; j++) {
+            if (!strcmp(words[j], "-o") || !strcmp(words[j], "--output"))
+                words[j + 1] = absolute(words[j + 1]), j++;
+        }
     } else if ((!strcmp(command, "network") || !strcmp(command, "net")) && count > 1 && !strcmp(words[1], "export")) {
         for (int j = 2; j + 1 < count; j++) {
             if (!strcmp(words[j], "-o") || !strcmp(words[j], "--output"))

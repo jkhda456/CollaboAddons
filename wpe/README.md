@@ -47,6 +47,9 @@ $ web intercept on api --stage body,messages   # responses with their bodies; We
 $ web intercept body 7               # a response's own body, before the page gets it
 $ web --capabilities                 # what can be intercepted, as JSON (for programs)
 
+$ web map                            # where the page can go, nothing sent: links, forms with their parameters, patterns
+$ web map --probe --json -o map.json # and what each button would do: POST, fetch, WebSocket, routes — held, never sent
+
 $ web proxy http://127.0.0.1:8080    # this browser's requests through a proxy (socks5://..., USER:PASSWORD@)
 $ web proxy ca burp-ca.der           # and trust a TLS-reading proxy's certificate authority
 ```
@@ -82,15 +85,16 @@ starts with.
 default), and starts it first if it is not running. Several names are several browsers, each with
 its own cookies, storage and history (`~/.local/share/collabo-web/NAME`).
 
-`web --agent-help [TOPIC...]` (also `web agent-help`) prints a guide written for an LLM agent
-([browser/agent-help.txt](browser/agent-help.txt), built into `web` by `gen-js.py`): the rules that
-matter most, the loop every task follows, each command with its real output, the pitfalls found
-by trying (`[N]` exists only after a `read`, `type` adds to a field, `eval` cannot await, a 404
-page loads with exit 0, when `--screenshot` is taken), exit statuses and their messages, and
-recipes (logging in, forms, scraping, infinite scroll, finding and replaying an API, mocking and
-blocking requests, downloads). `web --agent-help topics` lists its parts — start, read, act, wait,
-screenshot, js, identity, network, intercept, browsers, errors, recipes — and a part's first
-letters print just it (`web --agent-help net inter`). It needs no browser.
+`web --agent-help [TOPIC...|all]` (also `web agent-help`) prints a guide written for an LLM agent
+([browser/agent-help.txt](browser/agent-help.txt), built into `web` by `gen-js.py`). Alone it
+prints the short guide (about 4 KB, ~1k tokens, the part before the first `## ` topic, kept under
+6 KB by the tests): a real session, the rules that matter most (`[N]` exists only after a `read`,
+`type` adds to a field, a 404 page loads with exit 0...), one line of commands per topic, the exit
+statuses. An agent reads that first and then only the topic it needs: `web --agent-help topics`
+lists them — start, read, act, wait, screenshot, js, identity, challenge, network, intercept, map,
+browsers, proxy, errors, recipes — and a topic's first letters print just it
+(`web --agent-help net inter`): each leads with real output, then its options and pitfalls.
+`web --agent-help all` prints everything (about 45 KB). It needs no browser.
 
 | Command | |
 |---|---|
@@ -168,6 +172,30 @@ also to other sites (another page process) and after a crash of the page's proce
 | `har search FILE TEXT [OPTION...]` | a HAR file searched as `network search` searches the recording |
 | `network export N... [--as FORMAT] [-o FILE] [--no-cookies] [--type T] [--status S] [--failed]` | requests one by one, as commands and files of other tools: printed, or into FILE (a script starts with its `#!` line and is made executable). Each as it went over the wire — the headers the network process sent, the cookies among them (`--no-cookies` leaves them out), its body — less what the tool sets itself (`Host`, `Content-Length`, `Connection`; `Accept-Encoding` becomes curl's `--compressed`). FORMAT: `curl` (the default, as a browser's *Copy as cURL*: POSIX shell quoting, `--data-raw`, `--globoff` for an address with `[]{}`), `fetch` (as *Copy as fetch*, for a page's console or `web run`: what a script may set, the cookies as `credentials`), `node` (Node.js's `fetch`, every header, printing the response), `python` (the standard library's `urllib`, no pip; prints the response, a 4xx/5xx too), `http` (a `.http` file of VS Code's REST Client and JetBrains' HTTP Client), `raw` (the HTTP/1.1 message itself, CRLF: Burp's Repeater, `nc`), `har` (a HAR of just those, with their pages and bodies: Postman, Insomnia, a browser's import). N: a number, `N-M`, `all`, or a part of the address (the last request that has it); several can be given; the options narrow them. A WebSocket goes in `raw`, `http` and `har` only (its handshake); a body WebKit did not give as text (an uploaded file) is left out, and said so |
 | `har export FILE N... [--as FORMAT] [-o OUT] [...]` | the same from a HAR file of any browser (Chrome's, Firefox's, Safari's, this one's): its entries by number, as `har view` lists them |
+
+Map: where the current page can go and what it can send, listed with **nothing sent**. `web map`
+reads the page only: its links (with patterns: addresses alike but for a number, `item/{n}`), its
+forms with every parameter (name, type, required, choices, limits, label, hidden values; a GET as a
+URL template `search?q={q}&cat={cat}`, a POST as a body template), frames (and the links in frames
+of its origin), the pages it names (canonical, next, alternate, refresh), hints, what it loaded
+(with methods and statuses while the developer tools are on), and links that do something
+(`vote`, `delete`, `logout`: GETs not to follow just to read). `web map --probe` also tries each
+thing on the page — clicks what is clickable (buttons, roles, handlers, what only its pointer says
+is clickable), types into fields that suggest, submits each form with its fields filled with marks
+— while the network is **sealed**, and lists what the page's scripts would have done: navigations
+and new windows (stopped before they start), client-side routes (`history.pushState`, taken
+back), links a click reveals, and every request (fetch, XHR, beacons, pings, WebSocket handshakes
+and messages; POST, PUT, DELETE...) with its headers and body, the action that set it off, and
+which field fills which parameter (`body keyword ← input#kw`, the body as a template). Then the
+page is discarded, so that nothing its scripts kept back from the clicks (analytics, retries,
+error reports) can go out later; the cookies, `localStorage` and `sessionStorage` its scripts
+changed are put back.
+
+| Command | |
+|---|---|
+| `map [--json \| --xml \| --format F] [-o FILE]` | the map of the page as it is (text by default; JSON and XML for programs: entries with `n`, `category` — navigation, request, resource, other —, `kind`, `method`, `url`, `template`, `state`, `from` / `trigger`, `params`, `mapped`, `body`, `headers`, and `patterns`, `skipped`, `notes`). `-o FILE`: into FILE, its name and entries said. Reads only: nothing is clicked or sent |
+| `map --probe [--clicks N] [--time S] [--settle MS] [--similar N] [--risky] [--keep-page]` | also tries the page with the network sealed: N things at most (60), S seconds (120), MS to wait for what each sets off (400, longer while requests come, 3 s at most); of things alike (a list's cards) N each (3, forms always); logout-like ones only with `--risky` (their scripts may end the session in this browser); `--keep-page`: the page is not discarded (what its scripts kept back may then go out). Needs the page loaded and `web intercept` off; other commands that act on the page wait meanwhile (exit 1) |
+| `map ... --kind K[,K] --method M[,M] --same-origin --no-resources --text TEXT` | which entries are listed: a category or a kind (`link`, `form`, `form-submit`, `route`, `new-window`, `script-navigation`, `fetch`, `api` = fetch and XHR, `beacon`, `websocket`, `sync-xhr`, `script`...), methods, the page's origin only, no resources, those with TEXT |
 
 Intercept: the browser's requests wait for approval, as in an intercepting proxy (Burp's
 *Intercept*, the Web Inspector's request interception), but inside the browser — so HTTPS needs no
@@ -376,6 +404,23 @@ The browser is also an ordinary program on the display: `gui list`, `gui view we
   marking it the worker's: CacheStorage, one it made, the network). A request the network process
   holds is not held by the inspector too: the page's own first hops are left to the inspector
   (which holds them before the cache), the rest to the network process.
+- **A map with nothing sent.** `web map` is `browser/map.js` in the browser's own JavaScript world
+  (the page's DOM, none of its variables: the page sees nothing). `--probe` seals the network first:
+  devtools.js asks the network process (patch 0013) to hold every HTTP hop, WebSocket handshake
+  and message sent, with the `Seal` bit, which also holds CORS preflights and preconnects (both of
+  which interception otherwise lets go) and has `NetworkConnectionToWebProcess::prefetchDNS` look no
+  name up — every way a page's request leaves passes there. What is held is recorded and kept (a
+  preflight is answered with a permissive response, `Access-Control-Max-Age: 0`, so the request it
+  is for comes too; a synchronous XHR and a preconnect fail at once; a message is dropped, so the
+  next one shows) and fails at the end. Navigations and new windows are stopped in the browser's
+  `decide-policy` and `create` handlers (and recorded with their method and kind); a route is seen
+  as a new back/forward item and taken back with `history.back()`. map.js tries each thing with
+  synthetic events (pointer, mouse, `click()`, `input`, `requestSubmit`), fills fields with marks
+  that pass their constraints (`type`, `pattern`, lengths), takes a form's data from its `formdata`
+  event, and finds the marks again in what would be sent. At the end the browser ends the page's
+  process (`webkit_web_view_terminate_web_process`: no unload handler runs), so nothing it queued
+  can be sent later, then lets the held requests fail, and puts back the cookies its scripts
+  changed (a diff of the cookie manager's before and after); map.js has put back its storage.
 - **A proxy per browser.** `web proxy` gives WebKit's network session its proxy settings
   (`webkit_network_session_set_proxy_settings`: a `GSimpleProxyResolver` in the network process,
   libsoup's session aborted so the next requests take it); each browser has its own network process,
@@ -607,7 +652,7 @@ runtime that has the add-on in `app/images/addons`.
 | `0010-web-process-extension-linked-in` | a web process extension linked into the program: its entry point (`webkit_web_process_extension_initialize_with_user_data`) is called with the initialization data whether or not a directory of extensions is set |
 | `0011-inspector-frontend-in-the-program` | an inspector frontend of the program's own on a web view's inspector controller (as the automation's passthrough channel): the protocol's messages as text to a C callback and from the program (the developer tools) |
 | `0012-identity-answered-natively` | who the browser says it is, answered by WebCore: a store in `NavigatorBase.cpp` (`webkit_collabo_identity_set`, any thread) that `navigator.platform`, `vendor`, `hardwareConcurrency`, `maxTouchPoints` (`Navigator.cpp`), the screen (`PlatformScreenWPE.cpp`: `screen.*`, media queries) and the window (`WebChromeClient::windowRect`: outer size, `screenX`/`screenY`) read; the time zone through WTF's override |
-| `0013-network-process-interception` | `web intercept` in the network process: `NetworkDataTaskSoup` holds each HTTP hop before it goes and each response before its client gets it (its body read first if asked; answered, changed or failed there), `WebSocketTaskSoup` the handshake and the messages each way; the loaders say who loads (`collaboContext`: page, frame, resource, worker, kind); `ServiceWorkerFetchTask` tells where a worker's answer came from; the hooks (`CollaboNetIntercept.h`) are weak C functions the program provides (`browser/netintercept.c`) |
+| `0013-network-process-interception` | `web intercept` in the network process: `NetworkDataTaskSoup` holds each HTTP hop before it goes and each response before its client gets it (its body read first if asked; answered, changed or failed there), `WebSocketTaskSoup` the handshake and the messages each way; the loaders say who loads (`collaboContext`: page, frame, resource, worker, kind); `ServiceWorkerFetchTask` tells where a worker's answer came from; the hooks (`CollaboNetIntercept.h`) are weak C functions the program provides (`browser/netintercept.c`); sealed (`Seal`, `web map --probe`): CORS preflights and preconnects are held too and `NetworkConnectionToWebProcess::prefetchDNS` looks no name up |
 
 The libraries': `glib/` 0001 (no libatomic on wasm32), 0002 (function pointer casts), 0003
 (registered callbacks called as what they are: closures, notifies, `GTask`, signals through

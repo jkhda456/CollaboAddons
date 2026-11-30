@@ -48,8 +48,10 @@ declare -A TOPICS=(
       Source/WebCore/platform/wpe/PlatformScreenWPE.cpp Source/WebKit/WebProcess/WebCoreSupport/WebChromeClient.cpp"
   # web intercept in the network process: every HTTP hop (synchronous loads, pings and beacons,
   # workers' own requests, redirects), responses with their bodies, WebSockets' handshakes and
-  # messages, held until the browser decides (browser/netintercept.c)
+  # messages, held until the browser decides (browser/netintercept.c); sealed (web map --probe):
+  # CORS preflights and preconnects held too, no DNS prefetch
   [0013-network-process-interception]="Source/WebKit/NetworkProcess/CollaboNetIntercept.h
+      Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
       Source/WebKit/NetworkProcess/NetworkLoadParameters.h Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
       Source/WebKit/NetworkProcess/PingLoad.cpp Source/WebKit/NetworkProcess/NetworkCORSPreflightChecker.cpp
       Source/WebKit/NetworkProcess/soup/NetworkDataTaskSoup.h Source/WebKit/NetworkProcess/soup/NetworkDataTaskSoup.cpp

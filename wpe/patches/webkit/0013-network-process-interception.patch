@@ -1,9 +1,9 @@
 diff --git a/Source/WebKit/NetworkProcess/CollaboNetIntercept.h b/Source/WebKit/NetworkProcess/CollaboNetIntercept.h
 new file mode 100644
-index 00000000..411f2fa3
+index 00000000..5464eb07
 --- /dev/null
 +++ b/Source/WebKit/NetworkProcess/CollaboNetIntercept.h
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,199 @@
 +/*
 + * The network process's side of the browser's interception (the wpe add-on: `web intercept`).
 + *
@@ -51,6 +51,9 @@ index 00000000..411f2fa3
 +    WebSocketReceived = 1 << 5,      // and those it receives
 +    PageRequestsByInspector = 1 << 6, // the page processes' own loads (first hop) are held by the inspector
 +    PageResponsesByInspector = 1 << 7,
++    // web map --probe: nothing may leave — CORS preflights and preconnects are held as requests
++    // are, DNS names are not prefetched
++    Seal = 1 << 9,
 +};
 +
 +inline unsigned wants()
@@ -212,6 +215,28 @@ index 84f0564d..0705daae 100644
      loadParameters.allowPrivacyProxy = m_parameters.allowPrivacyProxy;
  
      if (CheckedPtr networkSession = m_networkProcess->networkSession(m_parameters.sessionID)) {
+diff --git a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
+index 7c959b54..eb2664fd 100644
+--- a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
++++ b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
+@@ -27,6 +27,7 @@
+ #include "NetworkConnectionToWebProcess.h"
+ 
+ #include "BlobDataFileReferenceWithSandboxExtension.h"
++#include "CollaboNetIntercept.h"
+ #include "LogInitialization.h"
+ #include "Logging.h"
+ #include "NetworkBroadcastChannelRegistry.h"
+@@ -771,6 +772,9 @@ void NetworkConnectionToWebProcess::browsingContextRemoved(WebPageProxyIdentifie
+ 
+ void NetworkConnectionToWebProcess::prefetchDNS(const String& hostname)
+ {
++    // the wpe add-on: no name is looked up while the browser seals the network (web map --probe)
++    if (CollaboNet::wants() & CollaboNet::Seal)
++        return;
+     m_networkProcess->prefetchDNS(hostname);
+ }
+ 
 diff --git a/Source/WebKit/NetworkProcess/NetworkLoadParameters.h b/Source/WebKit/NetworkProcess/NetworkLoadParameters.h
 index 845364c7..cc05d320 100644
 --- a/Source/WebKit/NetworkProcess/NetworkLoadParameters.h
@@ -317,7 +342,7 @@ index 0ce20d0a..d766443c 100644
          loader->setWorkerFinalRouterSource(RouterSourceEnum::FetchEvent);
  
 diff --git a/Source/WebKit/NetworkProcess/soup/NetworkDataTaskSoup.cpp b/Source/WebKit/NetworkProcess/soup/NetworkDataTaskSoup.cpp
-index ca86b7c6..bd117b15 100644
+index ca86b7c6..1353eda2 100644
 --- a/Source/WebKit/NetworkProcess/soup/NetworkDataTaskSoup.cpp
 +++ b/Source/WebKit/NetworkProcess/soup/NetworkDataTaskSoup.cpp
 @@ -28,6 +28,7 @@
@@ -350,7 +375,7 @@ index ca86b7c6..bd117b15 100644
      clearRequest();
  }
  
-@@ -250,23 +258,10 @@ void NetworkDataTaskSoup::resume()
+@@ -250,23 +258,11 @@ void NetworkDataTaskSoup::resume()
  
      RefPtr<NetworkDataTaskSoup> protectedThis(this);
      if (m_soupMessage && !m_cancellable) {
@@ -371,14 +396,15 @@ index ca86b7c6..bd117b15 100644
 -                    m_networkLoadMetrics.redirectStart = m_networkLoadMetrics.fetchStart;
 -            }
 -        }
-+        // the wpe add-on's interception: it goes once the browser has decided
-+        if (m_shouldPreconnectOnly == PreconnectOnly::No && collaboHoldRequest())
++        // the wpe add-on's interception: it goes once the browser has decided (a preconnect, which
++        // sends no request but opens a connection, only while the browser seals the network)
++        if ((m_shouldPreconnectOnly == PreconnectOnly::No || (CollaboNet::wants() & CollaboNet::Seal)) && collaboHoldRequest())
 +            return;
 +        sendRequest();
          return;
      }
  
-@@ -297,8 +292,38 @@ void NetworkDataTaskSoup::resume()
+@@ -297,8 +293,38 @@ void NetworkDataTaskSoup::resume()
      }
  }
  
@@ -417,7 +443,7 @@ index ca86b7c6..bd117b15 100644
      if (m_state == State::Canceling || m_state == State::Completed)
          return;
  
-@@ -441,6 +466,15 @@ void NetworkDataTaskSoup::dispatchDidReceiveResponse()
+@@ -441,6 +467,15 @@ void NetworkDataTaskSoup::dispatchDidReceiveResponse()
  {
      ASSERT(!m_response.isNull());
  
@@ -433,7 +459,7 @@ index ca86b7c6..bd117b15 100644
      // FIXME: This cannot be eliminated until other code no longer relies on ResourceResponse's NetworkLoadMetrics.
      m_response.setDeprecatedNetworkLoadMetrics(Box<NetworkLoadMetrics>::create(m_networkLoadMetrics));
  
-@@ -917,6 +951,7 @@ void NetworkDataTaskSoup::read()
+@@ -917,6 +952,7 @@ void NetworkDataTaskSoup::read()
  
  void NetworkDataTaskSoup::didRead(gssize bytesRead)
  {
@@ -441,7 +467,7 @@ index ca86b7c6..bd117b15 100644
      m_readBuffer.shrink(bytesRead);
      if (m_downloadOutputStream) {
          ASSERT(isDownload());
-@@ -945,6 +980,7 @@ void NetworkDataTaskSoup::didFinishRead()
+@@ -945,6 +981,7 @@ void NetworkDataTaskSoup::didFinishRead()
  
      clearRequest();
      ASSERT(m_client);
@@ -449,7 +475,7 @@ index ca86b7c6..bd117b15 100644
      dispatchDidCompleteWithError({ });
  }
  
-@@ -1345,6 +1381,7 @@ void NetworkDataTaskSoup::didFail(const ResourceError& error)
+@@ -1345,6 +1382,7 @@ void NetworkDataTaskSoup::didFail(const ResourceError& error)
  
      clearRequest();
      ASSERT(m_client);
@@ -457,7 +483,7 @@ index ca86b7c6..bd117b15 100644
      dispatchDidCompleteWithError(error);
  }
  
-@@ -1531,5 +1568,330 @@ void NetworkDataTaskSoup::didReadFile(GRefPtr<GInputStream>&& inputStream)
+@@ -1531,5 +1569,333 @@ void NetworkDataTaskSoup::didReadFile(GRefPtr<GInputStream>&& inputStream)
      dispatchDidReceiveResponse();
  }
  
@@ -498,13 +524,16 @@ index ca86b7c6..bd117b15 100644
 +bool NetworkDataTaskSoup::collaboHoldRequest()
 +{
 +    unsigned wants = CollaboNet::wants();
-+    if (!(wants & CollaboNet::Request) || m_collaboPreflight)
++    // a CORS preflight is the network process's own: held only while the network is sealed
++    if (!(wants & CollaboNet::Request) || (m_collaboPreflight && !(wants & CollaboNet::Seal)))
 +        return false;
 +    unsigned hop = m_currentRequest.redirectCount();
 +    if (!hop && m_collaboByInspector && (wants & CollaboNet::PageRequestsByInspector))
 +        return false;
 +
 +    auto event = collaboEvent("request"_s);
++    if (m_shouldPreconnectOnly == PreconnectOnly::Yes)
++        event->setBoolean("preconnect"_s, true);
 +    event->setString("method"_s, String::fromUTF8(soup_message_get_method(m_soupMessage.get())));
 +    event->setString("url"_s, m_currentRequest.url().string());
 +    auto headers = m_currentRequest.httpHeaderFields();
