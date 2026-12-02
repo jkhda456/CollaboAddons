@@ -5,13 +5,19 @@ mod biff;
 mod blank;
 mod cfb;
 mod chart_edit;
+mod csv;
 mod convert;
 mod dml;
 mod docx;
 mod emf;
 mod formula;
+mod hwp;
 mod model;
 mod numfmt;
+mod odf;
+mod odp;
+mod ods;
+mod odt;
 mod opc;
 mod ppt;
 mod ppt_pptx;
@@ -20,12 +26,14 @@ mod pptx;
 #[cfg(feature = "render")]
 mod render;
 mod props;
+mod rtf;
 mod text;
 mod word97;
 mod word97_docx;
 mod xls;
 mod xlsx;
 mod xlsx_ops;
+mod xlsb;
 mod xml;
 mod zip;
 
@@ -53,8 +61,9 @@ pub fn err(s: impl Into<String>) -> Error {
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const USAGE: &str = "\
-docu — read, edit, create and render Word, Excel and PowerPoint files (docx xlsx pptx, and
-the old doc xls ppt) in place, changing only what you name and keeping everything else.
+docu — read, edit, create and render Word, Excel, PowerPoint, OpenDocument, Hangul, RTF and CSV
+files (docx xlsx pptx, old doc xls ppt, odt ods odp, hwp hwpx, rtf, csv tsv; xlsb read) in place,
+changing only what you name.
 
 usage: docu COMMAND FILE [ARGS] [OPTIONS]
 
@@ -90,9 +99,10 @@ edit (in place; -o OUT writes a copy instead, --dry-run writes nothing)
   batch FILE [SCRIPT]            several edits, one per line (or -e 'CMD ARGS' ...), saved once
 
 make
-  new FILE.docx|xlsx|pptx [TEXT [SUBTITLE]]   an empty document with the usual styles, a
-                                 workbook with Sheet1, or a deck with a title slide (16:9)
-  convert FILE OUT               doc → docx, xls → xlsx, ppt → pptx; any → pdf png svg txt md csv json
+  new FILE.docx|xlsx|pptx|hwp|hwpx [TEXT [SUBTITLE]]   an empty document with the usual styles,
+                                 a workbook with Sheet1, or a deck with a title slide (16:9)
+  convert FILE OUT               doc/odt/rtf → docx, xls/ods/xlsb/csv → xlsx, ppt/odp → pptx,
+                                 hwp ↔ hwpx; any → pdf png svg txt md json (csv from sheets)
   render FILE -o OUT.pdf|png|svg lay it out as Office would: --pages 1,3-5  --ppi 96; several
                                  pages to PNG/SVG make OUT-1.png, OUT-2.png ... (or OUT-{p}.png)
 
@@ -103,6 +113,9 @@ addresses
   PowerPoint  s2  s2.sh3 (shape 3)  s2.sh3.p1  s2.sh3.sh1 (in a group)  s2.sh3.r1.c2 (table)
               s2.notes  s2.sh[Title 1] (by name)
   .doc        p3  hdr.p1  fn.p1  txbx.p2;  .ppt  s1.sh2.p1  s1.notes;  .xls  as Excel
+  .hwp .hwpx  as Word: p3  t1.r2.c3  hdr1.p1  ftr1.p1  fn1.p1  en1.p1  field[NAME]
+  .odt .ods .odp  as Word, Excel and PowerPoint (comments cmt1, endnotes en1)
+  .rtf as Word (p3, t1.r2.c3, hdr1.p1, fn1.p1);  .csv .tsv as one sheet named after the file
 Text: \\t is a tab. Setting one paragraph, \\n is a line break and a blank line (\\n\\n) starts
 another paragraph; inserting, or setting a shape, cell or notes, each line is a paragraph.
 
@@ -251,6 +264,12 @@ fn run(argv: &[String]) -> Result<i32> {
                             d.set("s1.sh2", sub)?;
                         }
                     }
+                    AnyDoc::Hwp(_) => {
+                        d.set("p1", t)?;
+                        if let Some(more) = a.pos.get(2) {
+                            d.insert("p1", true, more, None, 1)?;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -357,6 +376,15 @@ fn run(argv: &[String]) -> Result<i32> {
                 (AnyDoc::Xls(x), "xlsx") => convert::xls_to_xlsx(x)?,
                 (AnyDoc::Doc(x), "docx") => convert::doc_to_docx(x)?,
                 (AnyDoc::Ppt(x), "pptx") => ppt_pptx::ppt_to_pptx(x)?,
+                (AnyDoc::Hwp(x), "hwp" | "hwpx") => x.convert(&ext)?,
+                (AnyDoc::Ods(x), "xlsx") => x.to_xlsx()?,
+                (AnyDoc::Odt(x), "docx") => x.to_docx()?,
+                (AnyDoc::Odp(x), "pptx") => x.to_pptx()?,
+                (AnyDoc::Csv(x), "xlsx") => x.to_xlsx()?,
+                (AnyDoc::Rtf(x), "docx") => x.to_docx()?,
+                (AnyDoc::Xlsb(x), "xlsx") => x.to_xlsx()?,
+                // Hancom's Hancell (.cell, 2014 on) and Hanshow (.show, 2010 on) files are OOXML.
+                (AnyDoc::Xlsx(_), "xlsx" | "xlsm" | "cell") | (AnyDoc::Docx(_), "docx" | "docm") | (AnyDoc::Pptx(_), "pptx" | "pptm" | "show") => std::fs::read(&file).map_err(|e| err(e.to_string()))?,
                 (_, "txt") => d.plain()?.into_bytes(),
                 (_, "md" | "markdown") => convert::markdown(&d)?.into_bytes(),
                 (_, "csv") => convert::csv(&d, a.get(&["--sheet"]))?.into_bytes(),
@@ -370,7 +398,7 @@ fn run(argv: &[String]) -> Result<i32> {
                     }
                     return Ok(0);
                 }
-                (_, e) => return Err(err(format!("cannot convert a {} to .{e} (doc→docx, xls→xlsx, ppt→pptx; any → pdf, png, svg, txt, md, csv, json)", d.kind()))),
+                (_, e) => return Err(err(format!("cannot convert a {} to .{e} (doc/odt/rtf→docx, xls/ods/xlsb/csv→xlsx, ppt/odp→pptx, hwp↔hwpx; any → pdf, png, svg, txt, md, csv, json)", d.kind()))),
             };
             write_atomic(&out, &bytes)?;
             println!("wrote {out}");
@@ -569,8 +597,71 @@ fn edit(d: &mut AnyDoc, cmd: &str, a: &Args) -> Result<Outcome> {
                     };
                     Ok(Outcome { lines: vec![line], json: json!(null), changed: true })
                 }
+                AnyDoc::Ods(x) => {
+                    let name = a.pos.get(2).cloned();
+                    let need = |w: &str| name.clone().ok_or_else(|| err(format!("sheet {op} needs {w}")));
+                    let line = match op {
+                        "list" | "ls" => {
+                            let lines: Vec<String> = x.sheet_names().iter().enumerate().map(|(i, s)| format!("{} {s}", i + 1)).collect();
+                            return Ok(Outcome { lines, json: json!(x.sheet_names()), changed: false });
+                        }
+                        "add" | "new" => {
+                            let n = need("a NAME")?;
+                            let after = a.pos.get(3).and_then(|s| x.sheet_index(s));
+                            let i = x.add_sheet(&n, after)?;
+                            format!("added sheet {n} (position {})", i + 1)
+                        }
+                        "rename" | "mv" => {
+                            let n = need("OLD NEW")?;
+                            let new = a.pos.get(3).ok_or_else(|| err("sheet rename needs OLD NEW"))?;
+                            x.rename_sheet(&n, new)?;
+                            format!("renamed {n} to {new}")
+                        }
+                        "delete" | "del" | "rm" => {
+                            let n = need("a NAME")?;
+                            x.delete_sheet(&n)?;
+                            format!("deleted sheet {n}")
+                        }
+                        "hide" | "show" | "unhide" => {
+                            let n = need("a NAME")?;
+                            x.set_sheet_hidden(&n, op == "hide")?;
+                            format!("{} sheet {n}", if op == "hide" { "hid" } else { "showed" })
+                        }
+                        _ => return Err(err("sheet list|add NAME|rename OLD NEW|delete NAME|hide NAME|show NAME")),
+                    };
+                    Ok(Outcome { lines: vec![line], json: json!(null), changed: true })
+                }
                 _ => Err(err("sheet is for workbooks")),
             }
+        }
+        "slide" | "slides" if matches!(d, AnyDoc::Odp(_)) => {
+            let AnyDoc::Odp(p) = d else { unreachable!() };
+            let op = a.pos.get(1).map(|s| s.as_str()).unwrap_or("list");
+            let num = |i: usize, what: &str| -> Result<usize> {
+                let s = a.pos.get(i).ok_or_else(|| err(format!("slide {op} needs {what}")))?;
+                let n: usize = s.trim_start_matches('s').parse().map_err(|_| err(format!("{s:?} is not a slide number")))?;
+                if n == 0 || n > p.slide_count() {
+                    return Err(err(format!("there are {} slides", p.slide_count())));
+                }
+                Ok(n - 1)
+            };
+            let line = match op {
+                "list" | "ls" => return Ok(Outcome { lines: p.list(), json: json!(null), changed: false }),
+                "dup" | "duplicate" | "copy" => format!("added slide s{} (a copy)", p.duplicate_slide(num(2, "N")?)? + 1),
+                "delete" | "del" | "rm" => {
+                    let i = num(2, "N")?;
+                    p.delete_slide(i)?;
+                    format!("deleted slide s{}", i + 1)
+                }
+                "move" | "mv" => {
+                    let from = num(2, "N TO")?;
+                    let to = num(3, "N TO")?;
+                    p.move_slide(from, to)?;
+                    format!("moved slide s{} to s{}", from + 1, to + 1)
+                }
+                _ => return Err(err("slide list|dup N|delete N|move N TO (in .odp files; add and hide: convert to .pptx)")),
+            };
+            Ok(Outcome { lines: vec![line], json: json!(null), changed: true })
         }
         "slide" | "slides" => {
             let AnyDoc::Pptx(p) = d else { return Err(err("slide is for presentations")) };
@@ -629,7 +720,8 @@ fn edit(d: &mut AnyDoc, cmd: &str, a: &Args) -> Result<Outcome> {
                 AnyDoc::Docx(x) => x.insert_image(addr, !a.has(&["--before"]), &img, &props, a.has(&["--replace"]), a.num(&["--nth"])?)?,
                 AnyDoc::Pptx(x) => x.insert_image(addr, &img, &props)?,
                 AnyDoc::Xlsx(x) => x.insert_image(addr, &img, &props)?,
-                _ => return Err(err(format!("pictures go in .docx, .pptx and .xlsx files (docu convert this {} first)", d.kind()))),
+                AnyDoc::Hwp(x) => x.insert_image(addr, !a.has(&["--before"]), &img, &props)?,
+                _ => return Err(err(format!("pictures go in .docx, .pptx, .xlsx, .hwp and .hwpx files (docu convert this {} first)", d.kind()))),
             };
             Ok(Outcome { lines: vec![line], json: json!(null), changed: true })
         }

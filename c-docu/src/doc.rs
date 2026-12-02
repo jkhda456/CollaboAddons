@@ -1,6 +1,13 @@
 //! Opening a file as whatever document it is, and the operations every format answers to.
 
 use crate::docx::Docx;
+use crate::csv::Csv;
+use crate::rtf::Rtf;
+use crate::xlsb::Xlsb;
+use crate::hwp::Hwp;
+use crate::odp::Odp;
+use crate::ods::Ods;
+use crate::odt::Odt;
 use crate::ppt::Ppt;
 use crate::pptx::Pptx;
 use crate::word97::Doc;
@@ -20,6 +27,18 @@ pub enum AnyDoc {
     Xls(Xls),
     Ppt(Ppt),
     Doc(Doc),
+    /// Hangul: .hwp, .hwpx (and HWP 3, HWPML), through rhwp.
+    Hwp(Hwp),
+    /// OpenDocument: .odt (.ott, .fodt), .ods (.ots, .fods), .odp (.otp, .fodp, .odg).
+    Odt(Odt),
+    Ods(Ods),
+    Odp(Odp),
+    /// Delimited text: .csv, .tsv, as a one-sheet workbook.
+    Csv(Csv),
+    /// Rich Text Format.
+    Rtf(Rtf),
+    /// Excel's binary workbook: read and converted, not edited.
+    Xlsb(Xlsb),
 }
 
 pub const CFB_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
@@ -31,9 +50,31 @@ impl AnyDoc {
     }
 
     pub fn from_bytes(data: Vec<u8>, path: &str) -> Result<AnyDoc> {
+        use rhwp::parser::FileFormat;
+        if data.starts_with(b"{\\rtf") {
+            return Ok(AnyDoc::Rtf(Rtf::open(data)?));
+        }
+        // Hangul's formats first: an HWPX package is a zip without OPC's content types.
+        match rhwp::parser::detect_format(&data) {
+            FileFormat::Hwpx | FileFormat::Hwp3 | FileFormat::Hml => return Ok(AnyDoc::Hwp(Hwp::open(&data, path)?)),
+            FileFormat::DrmProtected => return Err(err(format!("{path}: protected by a DRM container (Fasoo, SoftCamp); not supported"))),
+            _ => {}
+        }
+        if let Some(kind) = crate::odf::kind_of(&data) {
+            let pkg = crate::odf::Pkg::open(data).map_err(|e| err(format!("{path}: {e}")))?;
+            return Ok(match kind.as_str() {
+                "text" => AnyDoc::Odt(Odt::open(pkg)?),
+                "spreadsheet" => AnyDoc::Ods(Ods::open(pkg)?),
+                "presentation" | "graphics" => AnyDoc::Odp(Odp::open(pkg)?),
+                k => return Err(err(format!("{path}: an OpenDocument {k} file; docu takes text, spreadsheets and presentations"))),
+            });
+        }
         if zip::is_zip(&data) {
             let z = Zip::open(data)?;
             let pkg = Package::open(z)?;
+            if Xlsb::is_xlsb(&pkg) {
+                return Ok(AnyDoc::Xlsb(Xlsb::open(pkg)?));
+            }
             if let Some(main) = pkg.main_part() {
                 let ct = pkg.content_type(&main).unwrap_or_default();
                 if ct.contains("wordprocessingml") || ct.contains("ms-word") {
@@ -51,6 +92,9 @@ impl AnyDoc {
         }
         if data.starts_with(&CFB_MAGIC) {
             let c = crate::cfb::Cfb::open(&data)?;
+            if c.stream("FileHeader").is_some() {
+                return Ok(AnyDoc::Hwp(Hwp::open(&data, path)?));
+            }
             if c.stream("EncryptedPackage").is_some() {
                 return Err(err(format!("{path}: password-protected (encrypted); not supported")));
             }
@@ -65,7 +109,10 @@ impl AnyDoc {
             }
             return Err(err(format!("{path}: a binary (OLE) document of a kind not supported yet ({})", c.names().join(", "))));
         }
-        Err(err(format!("{path}: not a document this tool knows (docx, xlsx, pptx, doc, xls, ppt, odt, ods, odp, hwp, hwpx)")))
+        if crate::csv::is_csv_path(path) {
+            return Ok(AnyDoc::Csv(Csv::open(&data, path)?));
+        }
+        Err(err(format!("{path}: not a document this tool knows (docx, xlsx, pptx, doc, xls, ppt, hwp, hwpx, odt, ods, odp, rtf, csv)")))
     }
 
     pub fn kind(&self) -> &'static str {
@@ -76,6 +123,13 @@ impl AnyDoc {
             AnyDoc::Xls(d) => d.kind,
             AnyDoc::Ppt(d) => d.kind,
             AnyDoc::Doc(d) => d.kind,
+            AnyDoc::Hwp(d) => d.kind,
+            AnyDoc::Odt(d) => d.kind,
+            AnyDoc::Ods(d) => d.kind,
+            AnyDoc::Odp(d) => d.kind,
+            AnyDoc::Csv(d) => d.kind,
+            AnyDoc::Rtf(d) => d.kind,
+            AnyDoc::Xlsb(d) => d.kind,
         }
     }
 
@@ -88,6 +142,13 @@ impl AnyDoc {
             AnyDoc::Xls(d) => d.outline(runs, filter)?,
             AnyDoc::Ppt(d) => d.outline(runs, filter)?,
             AnyDoc::Doc(d) => d.outline(runs, filter)?,
+            AnyDoc::Hwp(d) => d.outline(runs, filter)?,
+            AnyDoc::Odt(d) => d.outline(runs, filter)?,
+            AnyDoc::Ods(d) => d.outline(runs, filter)?,
+            AnyDoc::Odp(d) => d.outline(runs, filter)?,
+            AnyDoc::Csv(d) => d.outline(runs, filter)?,
+            AnyDoc::Rtf(d) => d.outline(runs, filter)?,
+            AnyDoc::Xlsb(d) => d.outline(runs, filter)?,
         })
     }
 
@@ -97,6 +158,13 @@ impl AnyDoc {
             AnyDoc::Xls(d) => d.plain(),
             AnyDoc::Ppt(d) => d.plain(),
             AnyDoc::Doc(d) => d.plain(),
+            AnyDoc::Hwp(d) => d.plain(),
+            AnyDoc::Odt(d) => d.plain(),
+            AnyDoc::Ods(d) => d.plain(),
+            AnyDoc::Odp(d) => d.plain(),
+            AnyDoc::Csv(d) => d.plain(),
+            AnyDoc::Rtf(d) => d.plain(),
+            AnyDoc::Xlsb(d) => d.plain(),
             _ => {
                 let mut s = String::new();
                 self.outline(false, &[])?.plain(&mut s);
@@ -113,6 +181,13 @@ impl AnyDoc {
             AnyDoc::Xls(d) => d.find(f, scope, formulas),
             AnyDoc::Ppt(d) => d.find(f, scope),
             AnyDoc::Doc(d) => d.find(f, scope),
+            AnyDoc::Hwp(d) => d.find(f, scope),
+            AnyDoc::Odt(d) => d.find(f, scope),
+            AnyDoc::Ods(d) => d.find(f, scope, formulas),
+            AnyDoc::Odp(d) => d.find(f, scope),
+            AnyDoc::Csv(d) => d.find(f, scope),
+            AnyDoc::Rtf(d) => d.find(f, scope),
+            AnyDoc::Xlsb(d) => d.find(f, scope, formulas),
         }
     }
 
@@ -124,6 +199,13 @@ impl AnyDoc {
             AnyDoc::Xls(d) => d.replace(f, with, scope, nth),
             AnyDoc::Ppt(d) => d.replace(f, with, scope, nth),
             AnyDoc::Doc(d) => d.replace(f, with, scope, nth),
+            AnyDoc::Hwp(d) => d.replace(f, with, scope, nth),
+            AnyDoc::Odt(d) => d.replace(f, with, scope, nth),
+            AnyDoc::Ods(d) => d.replace(f, with, scope, nth, formulas),
+            AnyDoc::Odp(d) => d.replace(f, with, scope, nth),
+            AnyDoc::Csv(d) => d.replace(f, with, scope, nth),
+            AnyDoc::Rtf(d) => d.replace(f, with, scope, nth),
+            AnyDoc::Xlsb(_) => Err(err("an .xlsb workbook is read here, not edited: docu convert it to .xlsx and edit that")),
         }
     }
 
@@ -135,6 +217,13 @@ impl AnyDoc {
             AnyDoc::Xls(d) => d.set(addr, value),
             AnyDoc::Ppt(d) => d.set_text(addr, value),
             AnyDoc::Doc(d) => d.set_text(addr, value),
+            AnyDoc::Hwp(d) => d.set_text(addr, value),
+            AnyDoc::Odt(d) => d.set_text(addr, value),
+            AnyDoc::Ods(d) => d.set(addr, value),
+            AnyDoc::Odp(d) => d.set_text(addr, value),
+            AnyDoc::Csv(d) => d.set(addr, value),
+            AnyDoc::Rtf(d) => d.set_text(addr, value),
+            AnyDoc::Xlsb(_) => Err(err("an .xlsb workbook is read here, not edited: docu convert it to .xlsx and edit that")),
         }
     }
 
@@ -146,6 +235,16 @@ impl AnyDoc {
             AnyDoc::Xls(_) => Err(err("styles in .xls files are not changed by this tool yet (convert to .xlsx)")),
             AnyDoc::Ppt(d) => d.style(addr, props, matching),
             AnyDoc::Doc(d) => d.style(addr, props, matching),
+            AnyDoc::Hwp(d) => d.style(addr, props, matching),
+            AnyDoc::Odt(d) => d.style(addr, props, matching),
+            AnyDoc::Ods(d) => d.style(addr, props, matching),
+            AnyDoc::Odp(d) => d.style(addr, props, matching),
+            AnyDoc::Csv(_) => {
+                let _ = (addr, props, matching);
+                Err(err("a delimited text file has no formatting (docu convert it to .xlsx)"))
+            }
+            AnyDoc::Rtf(d) => d.style(addr, props, matching),
+            AnyDoc::Xlsb(_) => Err(err("an .xlsb workbook is read here, not edited: docu convert it to .xlsx and edit that")),
         }
     }
 
@@ -157,6 +256,13 @@ impl AnyDoc {
             AnyDoc::Xls(_) => Err(err("inserting rows in .xls files is not supported yet")),
             AnyDoc::Ppt(_) => Err(err("inserting into .ppt files is not supported (set or replace text instead)")),
             AnyDoc::Doc(d) => d.insert(addr, after, text),
+            AnyDoc::Hwp(d) => d.insert(addr, after, text, props),
+            AnyDoc::Odt(d) => d.insert(addr, after, text, props),
+            AnyDoc::Ods(d) => d.insert(addr, after, text, count),
+            AnyDoc::Odp(d) => d.insert(addr, after, text, props),
+            AnyDoc::Csv(d) => d.insert(addr, after, text, count),
+            AnyDoc::Rtf(d) => d.insert(addr, after, text, props),
+            AnyDoc::Xlsb(_) => Err(err("an .xlsb workbook is read here, not edited: docu convert it to .xlsx and edit that")),
         }
     }
 
@@ -168,12 +274,21 @@ impl AnyDoc {
             AnyDoc::Xls(d) => d.delete(addr),
             AnyDoc::Ppt(d) => d.delete(addr),
             AnyDoc::Doc(d) => d.delete(addr),
+            AnyDoc::Hwp(d) => d.delete(addr),
+            AnyDoc::Odt(d) => d.delete(addr),
+            AnyDoc::Ods(d) => d.delete(addr),
+            AnyDoc::Odp(d) => d.delete(addr),
+            AnyDoc::Csv(d) => d.delete(addr),
+            AnyDoc::Rtf(d) => d.delete(addr),
+            AnyDoc::Xlsb(_) => Err(err("an .xlsb workbook is read here, not edited: docu convert it to .xlsx and edit that")),
         }
     }
 
     pub fn insert_table(&mut self, addr: &str, after: bool, rows: &[Vec<String>], header: bool) -> Result<String> {
         match self {
             AnyDoc::Docx(d) => d.insert_table(addr, after, rows, header),
+            AnyDoc::Hwp(d) => d.insert_table(addr, after, rows, header),
+            AnyDoc::Odt(d) => d.insert_table(addr, after, rows, header),
             _ => Err(err("table is for documents (in a sheet, set a range: docu set FILE A1 \"a|b;c|d\")")),
         }
     }
@@ -188,6 +303,10 @@ impl AnyDoc {
                 let n = d.recalc(true);
                 Ok((n, std::mem::take(&mut d.warnings)))
             }
+            AnyDoc::Ods(d) => {
+                let n = d.recalc(true);
+                Ok((n, std::mem::take(&mut d.warnings)))
+            }
             _ => Err(err("recalc is for workbooks")),
         }
     }
@@ -197,6 +316,13 @@ impl AnyDoc {
             AnyDoc::Xlsx(d) => std::mem::take(&mut d.warnings),
             AnyDoc::Xls(d) => std::mem::take(&mut d.warnings),
             AnyDoc::Docx(d) => std::mem::take(&mut d.warnings),
+            AnyDoc::Hwp(d) => std::mem::take(&mut d.warnings),
+            AnyDoc::Odt(d) => std::mem::take(&mut d.warnings),
+            AnyDoc::Ods(d) => std::mem::take(&mut d.warnings),
+            AnyDoc::Odp(d) => std::mem::take(&mut d.warnings),
+            AnyDoc::Csv(d) => std::mem::take(&mut d.warnings),
+            AnyDoc::Rtf(d) => std::mem::take(&mut d.warnings),
+            AnyDoc::Xlsb(d) => std::mem::take(&mut d.warnings),
             _ => Vec::new(),
         }
     }
@@ -209,6 +335,13 @@ impl AnyDoc {
             AnyDoc::Xls(d) => d.save(),
             AnyDoc::Ppt(d) => d.save(),
             AnyDoc::Doc(d) => d.save(),
+            AnyDoc::Hwp(d) => d.save(),
+            AnyDoc::Odt(d) => d.save(),
+            AnyDoc::Ods(d) => d.save(),
+            AnyDoc::Odp(d) => d.save(),
+            AnyDoc::Csv(d) => d.save(),
+            AnyDoc::Rtf(d) => d.save(),
+            AnyDoc::Xlsb(_) => Err(err("an .xlsb workbook is read here, not edited: docu convert it to .xlsx and edit that")),
         }
     }
 }

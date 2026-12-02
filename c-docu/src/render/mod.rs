@@ -7,6 +7,7 @@ pub mod world;
 mod chart;
 mod docx;
 mod geom;
+mod hwp;
 mod images;
 mod office;
 mod pptx;
@@ -59,6 +60,31 @@ pub fn to_typst(doc: &AnyDoc, fonts: &world::Fonts) -> Result<Job> {
                 _ => unreachable!(),
             }
         }
+        AnyDoc::Hwp(_) => Err(err("a Hangul document is laid out by rhwp, not Typst")),
+        AnyDoc::Ods(x) => match AnyDoc::from_bytes(x.to_xlsx()?, "converted.xlsx")? {
+            AnyDoc::Xlsx(d) => xlsx::convert(&d, fonts),
+            _ => unreachable!(),
+        },
+        AnyDoc::Odt(x) => match AnyDoc::from_bytes(x.to_docx()?, "converted.docx")? {
+            AnyDoc::Docx(d) => docx::convert(&d, fonts),
+            _ => unreachable!(),
+        },
+        AnyDoc::Xlsb(x) => match AnyDoc::from_bytes(x.to_xlsx()?, "converted.xlsx")? {
+            AnyDoc::Xlsx(d) => xlsx::convert(&d, fonts),
+            _ => unreachable!(),
+        },
+        AnyDoc::Rtf(x) => match AnyDoc::from_bytes(x.to_docx()?, "converted.docx")? {
+            AnyDoc::Docx(d) => docx::convert(&d, fonts),
+            _ => unreachable!(),
+        },
+        AnyDoc::Csv(x) => match AnyDoc::from_bytes(x.to_xlsx()?, "converted.xlsx")? {
+            AnyDoc::Xlsx(d) => xlsx::convert(&d, fonts),
+            _ => unreachable!(),
+        },
+        AnyDoc::Odp(x) => match AnyDoc::from_bytes(x.to_pptx()?, "converted.pptx")? {
+            AnyDoc::Pptx(d) => pptx::convert(&d, fonts),
+            _ => unreachable!(),
+        },
     }
 }
 
@@ -80,6 +106,9 @@ pub fn parse_pages(s: &str) -> Result<Vec<(usize, usize)>> {
 /// Renders to `out` (by its extension: .pdf, .png, .svg, .typ); returns the files written.
 pub fn render(doc: &AnyDoc, out: &str, opts: &Options) -> Result<(Vec<String>, Vec<String>)> {
     let ext = out.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    if let AnyDoc::Hwp(h) = doc {
+        return hwp::render(h, out, &ext, opts, page_path);
+    }
     let fonts = world::Fonts::discover();
     if fonts.book().families().next().is_none() {
         return Err(err("no fonts found (DOCU_FONT_PATH, /usr/share/fonts)"));
@@ -176,6 +205,9 @@ fn page_path(out: &str, page: usize, many: bool, total: usize) -> String {
 
 /// How many pages a document lays out to, and the generated source's size (for `info`).
 pub fn page_count(doc: &AnyDoc) -> Result<usize> {
+    if let AnyDoc::Hwp(h) = doc {
+        return Ok(h.page_count());
+    }
     let fonts = world::Fonts::discover();
     let job = to_typst(doc, &fonts)?;
     let world = world::DocuWorld::new(&fonts, job.source, job.files);

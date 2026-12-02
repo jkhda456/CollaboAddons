@@ -1,8 +1,12 @@
 # docu in this sandbox — a guide for agents
 
-`docu` (also `collabo-docu`) reads, edits and renders Word, Excel and PowerPoint files from the
-command line: `.docx`, `.xlsx`, `.pptx` and the older binary `.doc`, `.xls`, `.ppt` (templates and
-macro files — `.dotx`, `.xlsm`, `.pptm`, … — too). Use it instead of writing Python for documents.
+`docu` (also `collabo-docu`) reads, edits and renders Word, Excel, PowerPoint, OpenDocument and
+Hangul (한글) files from the command line: `.docx`, `.xlsx`, `.pptx`, the older binary `.doc`,
+`.xls`, `.ppt` (templates and macro files — `.dotx`, `.xlsm`, `.pptm`, … — too), `.odt`, `.ods`,
+`.odp` (templates, and the flat `.fodt`, `.fods`, `.fodp`), `.hwp`, `.hwpx` (HWP 3 and `.hml` read),
+`.rtf`, delimited text (`.csv`, `.tsv`) and, to read and convert, Excel's binary `.xlsb`. Hancom's
+`.cell` and `.show` (Hancell 2014 on, Hanshow 2010 on) are OOXML inside and open as `.xlsx`/`.pptx`.
+Use it instead of writing Python for documents.
 
 What makes it different from rebuilding a file: **edits are partial**. `docu` changes only the
 text, run, cell, paragraph or style you name and copies everything else through untouched — other
@@ -49,6 +53,10 @@ Errors say what was wrong and write nothing.
 | .doc | `p3`, `hdr.p1` (headers and footers), `fn.p1`, `en.p1`, `txbx.p2` (text boxes), `cmt.p1` |
 | .ppt | `s1.sh2.p1`, `s1.notes`, `s1.text` |
 | .xls | as Excel |
+| .odt / .ods / .odp | as Word / Excel / PowerPoint (comments `cmt1`, endnotes `en1`) |
+| .rtf | as Word: `p3`, `p3[2:9]`, `t1.r2.c3`, `hdr1.p1`, `ftr1.p1`, `fn1.p1` |
+| .csv, .tsv | one sheet named after the file: `B3`, `data!A1:C9`, `3:5`, `C:C` |
+| .hwp, .hwpx | as Word: `p3`, `p3[2:9]`, `t1.r2.c3`, `t1.r2.c3.p2`, `hdr1.p1`, `ftr1.p1`, `fn1.p1`, `en1.p1`; form fields `field[성명]`, `field[성명#2]` |
 
 Text in `read` output: `\n` is a line break inside a paragraph, `\t` a tab, `[^fn1]` a footnote
 reference, `[image]`, `[chart]`, `[text box]` objects. Text you pass: `\t` is a tab. When you set
@@ -171,6 +179,91 @@ work on the new file:
 docu convert old.doc new.docx      # also xls → xlsx, ppt → pptx
 ```
 
+## OpenDocument (.odt, .ods, .odp)
+
+LibreOffice's and other ODF files are edited in part as Office files are: only the XML part an
+edit goes to changes (`content.xml`, or `styles.xml` for a header), and in it only what the edit
+names; a new look is an automatic style derived from the one in place.
+
+```sh
+docu read report.odt                  # p1 [Title] … t1 (table) … hdr1 / ftr1 / fn1 / cmt1 stories
+docu replace report.odt 2023 2024     # body, tables, lists, text boxes, headers, notes
+docu style report.odt p3 bold color=#C00000 --match "net profit"
+docu style report.odt p2 style="Heading 2"      # a heading's style makes it a heading (text:h)
+docu insert report.odt p7 "Next item"           # in a list: a new list item
+docu table report.odt p5 "Item|Cost;Rent|300" --header
+docu set book.ods 'Sheet1!B2' 1500              # formulas recalculated, shown text by the cells' number styles
+docu set book.ods 'Sheet1!D2' '=SUM(B2:C2)'     # Excel's syntax here; OpenFormula in the file
+docu style book.ods 'Sheet1!B2:D9' numfmt='#,##0' fill=#DDEBF7 bold
+docu sheet book.ods list|add|rename|delete|hide|show
+docu set deck.odp s2.sh2 "First
+Second"                                          # a shape's text, one paragraph (list item) per line
+docu slide deck.odp list|dup N|delete N|move N TO
+docu convert report.odt report.docx              # ods → xlsx, odp → pptx; rendering goes this way too
+```
+
+Not yet in ODF itself (convert to the Office format for them): inserting or deleting sheet rows
+and columns, pictures, charts, adding or hiding slides, comments' and tracked changes' editing.
+
+## RTF, CSV, XLSB
+
+```sh
+docu read letter.rtf                         # p1 …, tables t1.r2.c3, hdr1, ftr1, fn1
+docu replace letter.rtf 2025 2026            # only those bytes of the file change
+docu style letter.rtf p2 bold --match "중요"  # a group {\b …} around the text
+docu insert letter.rtf p3 "새 문단"            # with p3's look
+docu convert letter.rtf letter.docx          # rendering goes this way too
+docu read data.csv                           # data!A1 … (the sheet is named after the file)
+docu set data.csv C2 3100                    # other rows stay as written; UTF-8 (BOM) or CP949 kept
+docu insert data.csv 3:3 "이영희|기획|3800"   # rows (and columns: C:C); delete 4:4, B:B
+docu convert data.csv data.xlsx              # numbers typed; a leading = stays text
+docu read book.xlsb                          # values, formulas, formats; not edited in place:
+docu convert book.xlsb book.xlsx             # convert, then edit the .xlsx
+```
+
+A CSV has no formatting (`style` says so); RTF lists' numbers, comments and shapes are kept in the
+file but not shown or edited.
+
+## Hangul documents (.hwp, .hwpx)
+
+`docu` works on Hangul's files through rhwp (an HWP/HWPX engine): the paragraphs of the body in
+order (those in table cells and text boxes too, with `<t1.r2.c3>` or `<text box>` after the
+address), tables, headers and footers (`hdr1`, `ftr1`), footnotes and endnotes (`fn1`, `en1`).
+
+```sh
+docu read 보고서.hwp                         # p1 [바탕글]: …   t1 (table) …   field[성명] <p7>: …
+docu replace 보고서.hwp 2025년 2026년         # body, cells, headers, notes; keeps each run's look
+docu set 보고서.hwp t1.r2.c3 "첫 줄
+둘째 줄"                                     # a cell: one paragraph per line
+docu set 보고서.hwp 'field[성명]' 홍길동        # a click-here field (누름틀)
+docu style 보고서.hwp p3 bold color=#C00000 size=14pt --match "핵심"
+docu style 보고서.hwp p3 align=center line=1.6 before=6pt
+docu insert 보고서.hwp p3 "새 문단"            # after p3, with its look
+docu insert 보고서.hwp t1.r2 "가|나|다"         # a table row after row 2
+docu table 보고서.hwp p5 "항목|금액;인건비|300" --header
+docu image 보고서.hwp p2 도장.png w=2cm
+docu render 보고서.hwp -o check.png           # rhwp's layout: lines and pages break as in Hangul
+docu convert 보고서.hwp 보고서.hwpx            # and back; also .pdf .png .svg .md .txt .json
+docu new 공문.hwpx "제목" "본문"               # an empty A4 document with Hangul's styles
+```
+
+- An edit lays out what it changed again, as Hangul's editor does, and the file is written in its
+  own format (`.hwp` stays HWP 5, `.hwpx` OWPML). Unlike the Office formats, a Hangul document is
+  written anew by rhwp from what it read: in a `.hwp` every stream but the document's body and
+  DocInfo comes through byte for byte; in a `.hwpx` the XML parts are written again (same content,
+  not the same bytes).
+- Form fields: `docu read FILE` lists them after the paragraphs as `field[NAME] <p7>: value`; a
+  paragraph holding fields shows `{fields=NAME,...}`. Repeated names: `field[NAME#2]` for the
+  second. `docu read FILE 'field[NAME]'` shows only those.
+- Styles: characters (`bold italic underline strike color size font super sub highlight`),
+  paragraphs (`align indent indent.first before after line keepnext pagebreak`). Hangul's named
+  styles (바탕글, 개요 1, …) show in brackets; they are not switched yet.
+- Old Hangul (옛한글) characters stored in Hangul's private-use area show as Unicode jamo.
+- A distribution document (배포용 문서) is read and rendered but not edited; password-protected
+  and DRM-protected files are refused. HWP 3 files are saved as HWP 5, as Hangul does.
+- Not (yet): editing tables inside headers or notes (they are listed, `{read-only}`), memos,
+  equations, charts' data, changing cell borders and fills.
+
 ## Making documents
 
 ```sh
@@ -213,3 +306,4 @@ do not promise pixel-identical output to Office. Warnings name what was not draw
   (`set` them).
 - Merged cells are addressed by their top-left cell.
 - Files with a password (encrypted) cannot be opened.
+- Hangul addresses count paragraphs in cells too (like Word's): `p12` may be in `t1`; read first.

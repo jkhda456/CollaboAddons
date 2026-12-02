@@ -10,7 +10,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import HOST, FONTS, T, check, fixtures, guest, present, summary, workdir  # noqa: E402
+from common import HOST, FONTS, T, check, fixtures, guest, hwp_samples, present, skip, summary, workdir  # noqa: E402
 
 
 def main():
@@ -30,6 +30,8 @@ def main():
     os.mkdir(g)
     os.chmod(g, 0o777)
     fixtures(g)
+    if not hwp_samples(g):
+        skip("Hangul documents in the guest", "the samples could not be downloaded")
     shutil.copyfile(os.path.join(T, "edits.sh"), os.path.join(g, "edits.sh"))
     shutil.copytree(g, h)
     start = time.monotonic()

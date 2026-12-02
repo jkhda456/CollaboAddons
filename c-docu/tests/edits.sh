@@ -1,7 +1,8 @@
 #!/bin/sh
 # The same edits in the guest and natively (test_guest.py compares what they write, byte for
 # byte): run in a folder holding report.docx, book.xlsx, deck.pptx (tests/fixtures.py), report.doc,
-# book.xls, deck.ppt (tests/legacy) and pic.png; DOCU names the program (default: docu).
+# book.xls, deck.ppt (tests/legacy), the OpenDocument saves (tests/odf), pic.png and the Hangul samples (tests/samples.lock; their part
+# is left out without them); DOCU names the program (default: docu).
 # Each command's output goes to log.txt; files are edited in place or written as out-*.
 set -u
 D="${DOCU:-docu}"
@@ -90,6 +91,75 @@ run new new.xlsx
 run set new.xlsx A1 "a|b;1|=A2+1"
 run new new.pptx "Deck" "Sub"
 run read new.xlsx
+
+# OpenDocument
+run read report.odt
+run replace report.odt 2023 2024 --expect 8
+run style report.odt p3 bold color=#C00000 --match "lazy dog"
+run insert report.odt p3 "A new paragraph.
+And another one." align=center
+run set report.odt t1.r2.c2 "1,300"
+run table report.odt p8 "Item|Q1;Rent|300" --header
+run read report.odt p1-9 --runs
+run set book.ods 'Summary!B2' 1500
+run style book.ods 'Summary!B2:C2' numfmt='#,##0' fill=#DDEBF7 bold
+run read book.ods 'Summary!A1:D4'
+run set deck.odp s2.sh2 "Hire
+Ship"
+run slide deck.odp dup 1
+run read deck.odp
+run replace report.fodt 2023 2024
+run set book.fods 'Summary!B2' 1500
+run convert report.odt out-odt.docx
+run convert book.ods out-ods.xlsx
+run convert deck.odp out-odp.pptx
+run render report.odt -o out-odt.png --ppi 48 --pages 1
+run render book.ods -o out-ods.pdf
+run render deck.odp -o out-odp.svg --pages 2
+
+# RTF, delimited text, binary workbooks
+run read report.rtf
+run replace report.rtf 2023 2024 --expect 8
+run style report.rtf p3 bold color=#C00000 --match "lazy dog"
+run insert report.rtf p3 "A new paragraph.
+And {braces} 한글."
+run set report.rtf t1.r2.c2 "1,300"
+run read report.rtf p1-6 --runs
+run convert report.rtf out-rtf.docx
+run render report.rtf -o out-rtf.png --ppi 48 --pages 1
+printf 'name,dept,pay\r\nKim,"Sales, 1",3000\r\n' > out-staff.csv
+run set out-staff.csv C2 3100
+run insert out-staff.csv 2:2 "Lee|Dev|4200"
+run read out-staff.csv
+run convert out-staff.csv out-staff.xlsx
+if [ -f shared_formulas.xlsb ]; then
+run read shared_formulas.xlsb 'Sheet1!A1:H4'
+run convert shared_formulas.xlsb out-xlsb.xlsx
+run render merge_cells.xlsb -o out-xlsb.png
+fi
+
+# Hangul (when the samples are here: tests/samples.lock)
+if [ -f sample-5017.hwp ]; then
+run read sample-5017.hwp
+run replace sample-5017.hwp "예제 파일" "시험 문서"
+run set sample-5017.hwp t1.r2.c2 "첫 줄
+둘째 줄"
+run style sample-5017.hwp p1 bold color=red --match 시험
+run insert sample-5017.hwp p1 "새 문단"
+run insert sample-5017.hwp t3.r1 "가|나"
+run read sample-5017.hwp p1-3 t1 --runs
+run set fields.hwp 'field[필드1]' 홍길동
+run read fields.hwp 'field[필드1]'
+run replace header-footer.hwp 개요 요약 --in hdr1
+run table table.hwpx p7 "항목|금액;인건비|300" --header
+run read table.hwpx
+run new out-new.hwpx "제목" "본문"
+run convert sample-5017.hwp out-5017.hwpx
+run convert sample-5017.hwp out-5017.md
+run render sample-5017.hwp -o out-hwp.png --ppi 48
+run render table.hwpx -o out-hwpx.svg
+run render sample-5017.hwp -o out-hwp.pdf --pages 1
+fi
 
 # Converting and rendering
 run convert report.doc out-report.docx

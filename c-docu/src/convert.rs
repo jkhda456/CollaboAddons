@@ -262,7 +262,7 @@ pub fn markdown(d: &crate::doc::AnyDoc) -> Result<String> {
     let o = d.outline(false, &[])?;
     let mut out = String::new();
     match d {
-        AnyDoc::Xlsx(_) | AnyDoc::Xls(_) => {
+        AnyDoc::Xlsx(_) | AnyDoc::Xls(_) | AnyDoc::Ods(_) | AnyDoc::Csv(_) | AnyDoc::Xlsb(_) => {
             for sheet in d.plain()?.split("== ").filter(|s| !s.trim().is_empty()) {
                 let mut lines = sheet.lines();
                 let name = lines.next().unwrap_or("");

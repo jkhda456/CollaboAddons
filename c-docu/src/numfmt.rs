@@ -758,3 +758,8 @@ mod tests {
         assert_eq!(datetime_to_serial(2024, 1, 15, 0, 0, 0.0), 45306.0);
     }
 }
+
+/// The built-in format id of a format code (`0.00` → 2), if it is one.
+pub fn builtin_id(code: &str) -> Option<u32> {
+    (0..50).find(|&i| builtin(i) == Some(code))
+}

@@ -24,9 +24,11 @@
 # (python/build-rust-toolchain.sh, which this runs), network access for the first fetch and for
 # crates not in the cargo cache.
 #
-#   FORCE=fetch,fonts,src,cross,cpio   re-run the named stages
+#   FORCE=fetch,fonts,src,host,cross,cpio   re-run the named stages
 #   JOBS=N                             cargo's -j (default: the number of CPUs)
-#   TEST=1                             also build natively and run the unit tests
+#   HOST=1                             also build docu natively (build/host/debug/docu, for tests/)
+#   ONLY_HOST=1                        only that (no wasm build, no image)
+#   TEST=1                             also run the unit tests (natively)
 set -euo pipefail
 
 A="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,10 +41,15 @@ B="$A/build"
 OUT="$A/out"
 NAME=c-docu
 FORCE=",${FORCE:-},"
-# Crates whose `wasm` cfgs select browser code that the guest (wasm32 Linux) must not take.
-NARROW_CRATES=(parking_lot_core time)
+# Crates whose `wasm` cfgs select browser code that the guest (wasm32 Linux) must not take
+# (chrono's clock and rhwp's canvas and font loading would call into JavaScript).
+NARROW_CRATES=(parking_lot_core time chrono rhwp)
 # Crates changed by hand: patches/crates/<crate>-<version>@<what>.patch (fontdb: read font files
-# instead of mapping them, as the typst add-on does; the guest has no mmap).
+# instead of mapping them, as the typst add-on does, the guest has no mmap; rhwp: no web font
+# downloads, so no HTTP client, its diagnostics printed only with DOCU_RHWP_DEBUG set, and its PDF
+# drawn with the fonts docu names rather than the system's; rhwp-svg2pdf: font subsets named the
+# same on 32-bit wasm as natively).
+# They apply to the native build (HOST=1, TEST=1) too, so the checks run what the guest runs.
 
 stage() {
   local name=$1 out=$2; shift 2
@@ -119,11 +126,6 @@ PY
   touch "$F/.stamp"
 fi
 
-if [[ -n "${TEST:-}" ]]; then
-  echo "== unit tests ($HOST_TRIPLE)"
-  cargo +"$NIGHTLY" test --manifest-path "$A/Cargo.toml" --target-dir "$B/host" --locked
-fi
-
 # ── src ──────────────────────────────────────────────────────────────────────────────────────
 S="$B/src"
 P="$B/patched"
@@ -164,18 +166,40 @@ PY
   for patch in "$A/patches/crates"/*.patch; do
     [[ -e "$patch" ]] || continue
     crate="$(basename "$patch" .patch)"; crate="${crate%%@*}"
-    name="${crate%-*}"
+    name="$(sed -E 's/-[0-9]+\.[0-9]+\.[0-9]+.*$//' <<< "$crate")"   # rhwp-svg2pdf-0.13.0-rhwp.1 → rhwp-svg2pdf
     [[ -d "$P/$crate" ]] || cp -r "$REG/$crate" "$P/"
     patch -p1 --quiet --no-backup-if-mismatch -d "$P/$crate" < "$patch" || { echo "FAILED: $(basename "$patch")" >&2; exit 1; }
     grep -q "^patch.crates-io.$name.path" "$S.new/patches.toml" || echo "patch.crates-io.$name.path=\"$P/$crate\"" >> "$S.new/patches.toml"
   done
   rm -rf "$S"; mv "$S.new" "$S"
-  # The lock file may name a newer libc than the fork; resolve libc to the fork.
+  # The lock file may name a newer libc than the fork; resolve libc to the fork (with the crates
+  # as patched: the unpatched ones may want a libc newer than the fork's).
   LIBC_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$R/libc/Cargo.toml" | head -1)"
-  cargo +"$NIGHTLY" update --manifest-path "$S/Cargo.toml" --config "patch.crates-io.libc.path=\"$R/libc\"" \
-    -p libc --precise "$LIBC_VERSION" > "$B/update.log" 2>&1 || true
+  UPDATE_CONFIG=(--config "patch.crates-io.libc.path=\"$R/libc\"")
+  while read -r line; do [[ -n "$line" ]] && UPDATE_CONFIG+=(--config "$line"); done < "$S/patches.toml"
+  cargo +"$NIGHTLY" update --manifest-path "$S/Cargo.toml" "${UPDATE_CONFIG[@]}" \
+    -p libc --precise "$LIBC_VERSION" > "$B/update.log" 2>&1 || { tail -20 "$B/update.log"; echo "FAILED: libc resolved to the fork" >&2; exit 1; }
   touch "$S/.stamp"
 fi
+
+# ── host ─────────────────────────────────────────────────────────────────────────────────────
+# docu built natively from the same sources and crate patches, for tests/ and the unit tests (with
+# the libc fork too, so the lock file stays as the guest's build resolved it).
+HOST_CONFIG=(--config "patch.crates-io.libc.path=\"$R/libc\"")
+while read -r line; do [[ -n "$line" ]] && HOST_CONFIG+=(--config "$line"); done < "$S/patches.toml"
+if [[ -n "${HOST:-}${ONLY_HOST:-}${TEST:-}" ]]; then
+  if stage host "$B/host/debug/docu" "$S/.stamp"; then
+    echo "  cargo build, native (log: $B/host.log)"
+    cargo +"$NIGHTLY" build --manifest-path "$S/Cargo.toml" --target-dir "$B/host" -j "${JOBS:-$(nproc)}" "${HOST_CONFIG[@]}" \
+      > "$B/host.log" 2>&1 || fail "$B/host.log" "docu (native cargo build)"
+    touch "$B/host/debug/docu"
+  fi
+  if [[ -n "${TEST:-}" ]]; then
+    echo "== unit tests ($HOST_TRIPLE)"
+    cargo +"$NIGHTLY" test --manifest-path "$S/Cargo.toml" --target-dir "$B/host" -j "${JOBS:-$(nproc)}" "${HOST_CONFIG[@]}"
+  fi
+fi
+[[ -n "${ONLY_HOST:-}" ]] && exit 0
 
 # ── cross ────────────────────────────────────────────────────────────────────────────────────
 WASM="$B/docu.wasm"
@@ -220,8 +244,10 @@ if stage cpio "$OUT/$NAME.cpio" "$WASM" "$F/.stamp" "$A/addon.json" "$(newest "$
   cp "$F/dejavu/LICENSE" "$OUT/licenses/addon-$NAME-dejavu-LICENSE.txt"
   cp "$F/droid/NOTICE" "$OUT/licenses/addon-$NAME-droid-fallback-Apache-2.0.txt"
   trap 'rm -f "$OUT/$NAME.cpio"' ERR
+  META_CONFIG=(--config "patch.crates-io.libc.path=\"$R/libc\"")
+  while read -r line; do [[ -n "$line" ]] && META_CONFIG+=(--config "$line"); done < "$S/patches.toml"
   RUSTC="$R/bin/rustc" cargo +"$NIGHTLY" metadata --format-version 1 --offline --manifest-path "$S/Cargo.toml" \
-      --config "patch.crates-io.libc.path=\"$R/libc\"" --filter-platform "$TARGET" 2>/dev/null \
+      "${META_CONFIG[@]}" --filter-platform "$TARGET" 2>/dev/null \
     | python3 -c '
 import json, sys
 meta = json.load(sys.stdin)

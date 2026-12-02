@@ -37,7 +37,8 @@ pub fn new(path: &str) -> Result<Vec<u8>> {
         "docx" => docx(),
         "xlsx" => xlsx(),
         "pptx" => pptx(),
-        _ => Err(err(format!("new makes .docx, .xlsx or .pptx files, not .{ext}"))),
+        "hwp" | "hwpx" => hwp(&ext),
+        _ => Err(err(format!("new makes .docx, .xlsx, .pptx, .hwp or .hwpx files, not .{ext}"))),
     }
 }
 
@@ -271,4 +272,12 @@ fn pptx() -> Result<Vec<u8>> {
     let ov: Vec<(&str, &str)> = overrides.iter().map(|(a, b)| (a.as_str(), *b)).collect();
     z.write("[Content_Types].xml", types(&[], &ov));
     z.save()
+}
+
+/// A new Hangul document: rhwp's blank (A4, 바탕글 and Hangul's other default styles).
+fn hwp(ext: &str) -> Result<Vec<u8>> {
+    let mut core = rhwp::DocumentCore::new_empty();
+    core.create_blank_document_native().map_err(|e| err(e.to_string()))?;
+    let doc = core.document();
+    if ext == "hwpx" { rhwp::serializer::serialize_hwpx(doc) } else { rhwp::serializer::serialize_hwp(doc) }.map_err(|e| err(e.to_string()))
 }

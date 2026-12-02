@@ -129,10 +129,12 @@ def png_pixels(path):
 
 def fixtures(d):
     """The test documents in folder d: report.docx, book.xlsx, deck.pptx (made by fixtures.py),
-    report.doc, book.xls, deck.ppt (tests/legacy: LibreOffice's saves of those) and pic.png."""
+    report.doc, book.xls, deck.ppt and report.odt, book.ods, deck.odp, report.fodt, book.fods
+    (tests/legacy, tests/odf: LibreOffice's saves of those) and pic.png."""
     subprocess.run([sys.executable, "-I", os.path.join(T, "fixtures.py"), d], check=True, capture_output=True)
-    for n in os.listdir(os.path.join(T, "legacy")):
-        shutil.copyfile(os.path.join(T, "legacy", n), os.path.join(d, n))
+    for sub in ("legacy", "odf"):
+        for n in os.listdir(os.path.join(T, sub)):
+            shutil.copyfile(os.path.join(T, sub, n), os.path.join(d, n))
     png(os.path.join(d, "pic.png"), 40, 20, (40, 90, 200))
 
 
@@ -219,4 +221,98 @@ def zip_entries(path):
             n, m = struct.unpack("<HH", data[info.header_offset + 26:info.header_offset + 30])
             start = info.header_offset + 30 + n + m
             out[info.filename] = (data[start:start + info.compress_size], info.CRC)
+    return out
+
+
+def hwp_samples(d):
+    """Copies the Hangul documents tests/samples.lock names into folder d (downloaded once into
+    build/dl/samples, checked by sha256). Returns False when they cannot be had (no network)."""
+    import hashlib
+    import urllib.request
+    cache = os.path.join(B, "dl", "samples")
+    os.makedirs(cache, exist_ok=True)
+    for line in open(os.path.join(T, "samples.lock"), encoding="utf-8"):
+        if not line.strip() or line.startswith("#"):
+            continue
+        name, url, sha = line.split()
+        p = os.path.join(cache, name)
+        if not os.path.exists(p):
+            try:
+                with urllib.request.urlopen(url, timeout=60) as r:
+                    data = r.read()
+            except OSError as e:
+                print(f"cannot fetch {url}: {e}", file=sys.stderr)
+                return False
+            if hashlib.sha256(data).hexdigest() != sha:
+                print(f"checksum mismatch: {url}", file=sys.stderr)
+                return False
+            with open(p, "wb") as f:
+                f.write(data)
+        shutil.copyfile(p, os.path.join(d, name))
+    return True
+
+
+def cfb_streams(path):
+    """{stream path: bytes} of an OLE2 compound file (a .hwp), read with nothing but Python."""
+    import struct
+    data = open(path, "rb").read()
+    shift = struct.unpack_from("<H", data, 30)[0]
+    ssize = 1 << shift
+    mini_shift = struct.unpack_from("<H", data, 32)[0]
+    n_fat, dir_start, mini_cutoff, mini_fat_start, n_mini_fat, difat_start, n_difat = struct.unpack_from("<IIxxxxIIIII", data, 44)
+    sec = lambda i: data[(i + 1) * ssize:(i + 2) * ssize]  # noqa: E731
+    difat = list(struct.unpack_from("<109I", data, 76))
+    nxt = difat_start
+    for _ in range(n_difat):
+        s = sec(nxt)
+        difat += struct.unpack_from(f"<{ssize // 4 - 1}I", s)
+        nxt = struct.unpack_from("<I", s, ssize - 4)[0]
+    fat = []
+    for i in difat[:n_fat]:
+        fat += struct.unpack(f"<{ssize // 4}I", sec(i))
+
+    def chain(start):
+        out, i, seen = b"", start, set()
+        while i < 0xFFFFFFFA and i not in seen:
+            seen.add(i)
+            out += sec(i)
+            i = fat[i]
+        return out
+    dirs = chain(dir_start)
+    entries = []
+    for k in range(len(dirs) // 128):
+        e = dirs[k * 128:(k + 1) * 128]
+        nlen = struct.unpack_from("<H", e, 64)[0]
+        name = e[:max(nlen - 2, 0)].decode("utf-16-le")
+        typ = e[66]
+        left, right, child = struct.unpack_from("<III", e, 68)
+        start, size = struct.unpack_from("<II", e, 116)
+        entries.append((name, typ, left, right, child, start, size))
+    root = entries[0]
+    mini_stream = chain(root[5])
+    mini_fat = []
+    if n_mini_fat:
+        mf = chain(mini_fat_start)
+        mini_fat = list(struct.unpack(f"<{len(mf) // 4}I", mf))
+    msize = 1 << mini_shift
+
+    def mini_chain(start, size):
+        out, i = b"", start
+        while i < 0xFFFFFFFA and len(out) < size:
+            out += mini_stream[i * msize:(i + 1) * msize]
+            i = mini_fat[i]
+        return out[:size]
+    out = {}
+
+    def walk(i, prefix):
+        if i == 0xFFFFFFFF or i >= len(entries):
+            return
+        name, typ, left, right, child, start, size = entries[i]
+        walk(left, prefix)
+        walk(right, prefix)
+        if typ == 2:
+            out[prefix + name] = mini_chain(start, size) if size < mini_cutoff else chain(start)[:size]
+        elif typ == 1:
+            walk(child, prefix + name + "/")
+    walk(root[4], "")
     return out

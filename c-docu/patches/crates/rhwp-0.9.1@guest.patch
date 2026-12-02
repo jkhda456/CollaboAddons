@@ -1,0 +1,93 @@
+diff -ruN a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -403,8 +403,6 @@
+ version = "=0.13.0-rhwp.1"
+ package = "rhwp-svg2pdf"
+ 
+-[target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies.ureq]
+-version = "3.3.0"
+ 
+ [target.'cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))'.dependencies.usvg]
+ version = "0.45"
+diff -ruN a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4,6 +4,35 @@
+ 
+ use wasm_bindgen::prelude::*;
+ 
++// docu: the engine's diagnostics on stdout and stderr only when DOCU_RHWP_DEBUG is set (a
++// command-line tool's output is its own). These shadow std's macros in every module below.
++#[doc(hidden)]
++pub fn __docu_debug() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("DOCU_RHWP_DEBUG").is_some())
++}
++macro_rules! eprintln {
++    ($($t:tt)*) => {{
++        if $crate::__docu_debug() {
++            ::std::eprintln!($($t)*);
++        }
++    }};
++}
++macro_rules! println {
++    ($($t:tt)*) => {{
++        if $crate::__docu_debug() {
++            ::std::println!($($t)*);
++        }
++    }};
++}
++macro_rules! eprint {
++    ($($t:tt)*) => {{
++        if $crate::__docu_debug() {
++            ::std::eprint!($($t)*);
++        }
++    }};
++}
++
+ pub mod agent;
+ pub mod agent_seal;
+ pub mod capabilities_schema;
+diff -ruN a/src/renderer/native_webfonts.rs b/src/renderer/native_webfonts.rs
+--- a/src/renderer/native_webfonts.rs
++++ b/src/renderer/native_webfonts.rs
+@@ -305,21 +305,8 @@
+             if std::env::var_os("RHWP_WEBFONT_OFFLINE").is_some_and(|value| value == "1") {
+                 return Err("오프라인 모드이며 검증된 캐시가 없습니다".into());
+             }
+-            let agent: ureq::Agent = ureq::Agent::config_builder()
+-                .timeout_global(Some(Duration::from_secs(15)))
+-                .max_redirects(0)
+-                .build()
+-                .into();
+-            let mut response = agent
+-                .get(&url)
+-                .call()
+-                .map_err(|e| format!("글꼴 다운로드 실패: {e}"))?;
+-            let bytes = response
+-                .body_mut()
+-                .with_config()
+-                .limit(MAX_FONT_BYTES as u64)
+-                .read_to_vec()
+-                .map_err(|e| format!("글꼴 읽기 실패: {e}"))?;
++            // docu: no downloads (no network client in the guest).
++            let bytes: Vec<u8> = return Err("web fonts are not downloaded here".into());
+             if expected_kopub_hash(&url).is_some_and(|expected| hex(&bytes) != expected) {
+                 return Err("공개 원본 글꼴의 SHA-256이 다릅니다".into());
+             }
+diff -ruN a/src/renderer/pdf.rs b/src/renderer/pdf.rs
+--- a/src/renderer/pdf.rs
++++ b/src/renderer/pdf.rs
+@@ -1452,7 +1452,10 @@
+ #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+ fn create_fontdb(options: &PdfExportOptions) -> usvg::fontdb::Database {
+     let mut fontdb = usvg::fontdb::Database::new();
+-    fontdb.load_system_fonts();
++    // docu: the folders it names are the fonts (its own list has the system's unless told not to).
++    if options.font_paths.is_empty() {
++        fontdb.load_system_fonts();
++    }
+     // [#2864] 조달 순서는 renderer::font_paths 가 단일 정의한다.
+     // 종전의 ttfs/hwp·ttfs/windows(로컬 전용)와 /mnt/c/Windows/Fonts(WSL2 전용)는
+     // 제거했다 — 서버·컨테이너에서 무의미하고 /mnt/c 는 #2268 간헐 행의 원인이었다.

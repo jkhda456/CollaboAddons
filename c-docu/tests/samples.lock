@@ -1,0 +1,24 @@
+# NAME URL SHA256: Hangul documents the checks use (downloaded into build/dl/samples, checked by
+# sha256), made by Hangul: hwplib's and hwpxlib's samples (Apache License 2.0, github.com/neolord0)
+# and pyhwp's (github.com/mete0r/pyhwp), at fixed commits; Excel's binary workbooks from calamine's
+# tests (MIT, github.com/tafia/calamine). Not packed into anything.
+sample-5017.hwp      https://raw.githubusercontent.com/mete0r/pyhwp/85598d36b0e83f59c671667bd2394487ea43b797/tests/hwp5_tests/fixtures/sample-5017.hwp ff3faae938610fcfbedc21c27c507ca0cc038b44872b65d10fcad0b55af67ba2
+footnote-endnote.hwp https://raw.githubusercontent.com/mete0r/pyhwp/85598d36b0e83f59c671667bd2394487ea43b797/tests/hwp5_tests/fixtures/footnote-endnote.hwp 4f580388ac5d320a4abe141d0886b7aff296a14a573c2ceac6dcc5fbda05b820
+headerfooter.hwp     https://raw.githubusercontent.com/mete0r/pyhwp/85598d36b0e83f59c671667bd2394487ea43b797/tests/hwp5_tests/fixtures/headerfooter.hwp 8dcc2edecf32b86724819de3265529d57200b502b9cc5dbc0378daa041c274c8
+textbox.hwp          https://raw.githubusercontent.com/mete0r/pyhwp/85598d36b0e83f59c671667bd2394487ea43b797/tests/hwp5_tests/fixtures/textbox.hwp 805aa04b708c9b4ccc13d780db757d44557a4ee4078b22692e85c25b7e29a532
+password-12345.hwp   https://raw.githubusercontent.com/mete0r/pyhwp/85598d36b0e83f59c671667bd2394487ea43b797/tests/hwp5_tests/fixtures/password-12345.hwp e86aac42e3efbcc2e06cc50e628705dce710bec0c252961b7d52c87e3c6b0660
+viewtext.hwp         https://raw.githubusercontent.com/mete0r/pyhwp/85598d36b0e83f59c671667bd2394487ea43b797/tests/hwp5_tests/fixtures/viewtext.hwp c428c034255d8226791983620c9059d3f92bf98a205b97c3ef204cdf89c8cb2c
+table.hwp            https://raw.githubusercontent.com/neolord0/hwplib/db5269ff723e88626403e3f2b7335ef77213b4f9/sample_hwp/basic/%ED%91%9C.hwp ed97e2136e53cbb09ab6362d5631f6f1e4f752a5e53f09e85e4bc9c19f9e6d35
+header-footer.hwp    https://raw.githubusercontent.com/neolord0/hwplib/db5269ff723e88626403e3f2b7335ef77213b4f9/sample_hwp/basic/%EB%A8%B8%EB%A6%AC%EA%B8%80%EA%BC%AC%EB%A6%AC%EA%B8%80.hwp ac3a6139ff2e01295544b4483ac5b64a60f8fcd317a50bea5948e73e3e69070b
+notes.hwp            https://raw.githubusercontent.com/neolord0/hwplib/db5269ff723e88626403e3f2b7335ef77213b4f9/sample_hwp/basic/%EA%B0%81%EC%A3%BC%EB%AF%B8%EC%A3%BC.hwp 165e38d72326a997f0d01bd5d88c858c71c743d4f541211533acd76bc2135706
+textboxes.hwp        https://raw.githubusercontent.com/neolord0/hwplib/db5269ff723e88626403e3f2b7335ef77213b4f9/sample_hwp/basic/%EA%B8%80%EC%83%81%EC%9E%90.hwp ea79f759223ad167ebbcca19e1a683c8e173a84aab3e89285dc237cec0bccbcd
+fields.hwp           https://raw.githubusercontent.com/neolord0/hwplib/db5269ff723e88626403e3f2b7335ef77213b4f9/sample_hwp/setting-fields.hwp b3670a168fa84e7ec525b64feb82677be8519116e2be66296d97b7daeefdff31
+distribution.hwp     https://raw.githubusercontent.com/neolord0/hwplib/db5269ff723e88626403e3f2b7335ef77213b4f9/sample_hwp/distribution.hwp 76377f4c2a10981f382a4ba65ea3b2c9b771a28c6cc55c110ca8ead14f7cb01a
+table.hwpx           https://raw.githubusercontent.com/neolord0/hwpxlib/5c41a49b6af635cc2e9fa36f3b85f737e69ffb2b/testFile/reader_writer/SimpleTable.hwpx 502d75c289813ce4b99648ecbc3cbe333bd8acd78e9f4b4b370566f308c1e6de
+header-footer.hwpx   https://raw.githubusercontent.com/neolord0/hwpxlib/5c41a49b6af635cc2e9fa36f3b85f737e69ffb2b/testFile/reader_writer/HeaderFooter.hwpx 0920b3b519d6bd316b83f549d14ebeb5f49ea5a10f2d7895da8186f2610aa671
+sample1.hwpx         https://raw.githubusercontent.com/neolord0/hwpxlib/5c41a49b6af635cc2e9fa36f3b85f737e69ffb2b/testFile/reader_writer/sample1.hwpx 516db143466d3bc43e6808d4d5dc9da63abf014ec637ef01594f27998a0bd6c2
+formula_values.xlsb  https://raw.githubusercontent.com/tafia/calamine/b256767cf7528313f386b1f468fdc9090941529f/tests/formula_values.xlsb c34351496e7e2874504e272a696f3919da54c33939e78cafc877f1976a25a562
+shared_formulas.xlsb https://raw.githubusercontent.com/tafia/calamine/b256767cf7528313f386b1f468fdc9090941529f/tests/shared_formulas.xlsb 03885ad3e43def7e49e0e435b84b5132b3482354d703ee12eccbdbe00f15228f
+date.xlsb            https://raw.githubusercontent.com/tafia/calamine/b256767cf7528313f386b1f468fdc9090941529f/tests/date.xlsb 68d36adf4d4de3890209e786eeb89a98778d25158628f83e96587e652fbb4eca
+merge_cells.xlsb     https://raw.githubusercontent.com/tafia/calamine/b256767cf7528313f386b1f468fdc9090941529f/tests/merge_cells.xlsb ec7ddd036ed9e50a547cb9f77748911b0445a9c3d9ef0ffa09da448062c4407f
+formula_sheet_names.xlsb https://raw.githubusercontent.com/tafia/calamine/b256767cf7528313f386b1f468fdc9090941529f/tests/formula_sheet_names.xlsb 0daa623c51625bb13e27252dd85b86c33717e3b939b81949f1cb260dd490b38e

@@ -2,7 +2,7 @@
 name = "collabo-docu"
 version = "0.1.0"
 edition = "2021"
-description = "docu: edit and render office documents (docx, xlsx, pptx, doc, xls, ppt, ...) from the command line, in place and in part"
+description = "docu: edit and render office documents (docx, xlsx, pptx, doc, xls, ppt, hwp, hwpx, ...) from the command line, in place and in part"
 license = "GPL-3.0-only"
 publish = false
 
@@ -13,7 +13,7 @@ path = "src/main.rs"
 [features]
 default = ["render"]
 # PDF, PNG and SVG output, laid out by the Typst library.
-render = ["dep:typst", "dep:typst-layout", "dep:typst-pdf", "dep:typst-render", "dep:typst-svg", "dep:image", "dep:ttf-parser"]
+render = ["dep:typst", "dep:typst-layout", "dep:typst-pdf", "dep:typst-render", "dep:typst-svg", "dep:image", "dep:ttf-parser", "dep:resvg"]
 
 [dependencies]
 encoding_rs = "0.8"
@@ -27,6 +27,9 @@ typst-render = { version = "=0.15.1", optional = true }
 typst-svg = { version = "=0.15.1", optional = true }
 ttf-parser = { version = "0.25", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"], optional = true }
+# Hangul documents (.hwp, .hwpx): rhwp, the HWP/HWPX engine (parsing, editing, saving, layout).
+rhwp = { version = "=0.9.1", default-features = false }
+resvg = { version = "0.47", default-features = false, features = ["text", "raster-images"], optional = true }
 
 [profile.release]
 opt-level = 2

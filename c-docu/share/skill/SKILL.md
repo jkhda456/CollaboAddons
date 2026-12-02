@@ -1,6 +1,6 @@
 ---
 name: office-docs
-description: Read, edit, create, convert and render Word, Excel and PowerPoint files (.docx .xlsx .pptx and old .doc .xls .ppt) with the `docu` command - change text, formatting, cells, formulas, tables, lists, pictures, slides and sheets in place without rewriting the rest of the file, make new documents, export PDF/PNG/Markdown/CSV. Use whenever a task involves an office document; do not write Python for it.
+description: Read, edit, create, convert and render Word, Excel, PowerPoint, OpenDocument, Hangul, RTF and CSV files (.docx .xlsx .pptx, old .doc .xls .ppt, .odt .ods .odp, .hwp .hwpx, .rtf, .csv .tsv; .xlsb read) with the `docu` command - change text, formatting, cells, formulas, tables, lists, pictures, slides and sheets in place without rewriting the rest of the file, make new documents, export PDF/PNG/Markdown/CSV. Use whenever a task involves an office document; do not write Python for it.
 ---
 
 # Office documents with docu
@@ -30,6 +30,15 @@ read it before the first larger task. `docu help`, `docu help style`, `docu help
    - charts: `docu chart FILE s2.sh4` (or a Word paragraph, an Excel sheet) shows the data;
      `docu chart FILE s2.sh4 data "Quarter|Sales|Cost;Q1|8|5;Q2|3|2"`, `... title "T"`;
      in Excel set the cells the chart reads (it follows on save)
+   - Hangul (.hwp, .hwpx): as Word — `replace`, `set FILE t1.r2.c3 TEXT`, `style`, `insert`,
+     `delete`, `table`, `image`; form fields (누름틀): `docu read FILE` lists `field[NAME]` at the
+     end, `docu set FILE 'field[성명]' 홍길동` fills one (`field[NAME#2]`: the second of that name)
+   - OpenDocument (.odt, .ods, .odp; flat .fodt .fods): as Word, Excel and PowerPoint — the same
+     addresses and commands (formulas recalculated in .ods); `docu convert x.odt x.docx` (ods → xlsx,
+     odp → pptx) for what is not edited there yet
+   - RTF: as Word (`p3`, `t1.r2.c3`, `hdr1.p1`, `fn1.p1`) — edited in its own bytes; CSV/TSV: one sheet
+     named after the file (`set data.csv B3 12`, `insert data.csv 3:3 "a|b"`), encoding and quoting kept;
+     `.xlsb`: read, `docu convert book.xlsb book.xlsx` to edit
    - several edits at once: `docu batch FILE -e 'replace a b' -e 'style p1 bold'`
 3. **Check**: `docu read FILE ADDR` again; for layout, `docu render FILE -o check.png` and look at
    the pages. `--dry-run` previews; `-o OUT` writes a copy.
@@ -37,12 +46,13 @@ read it before the first larger task. `docu help`, `docu help style`, `docu help
 
 ## Notes
 
-- Addresses: Word `p3`, `p3[2:9]`, `t1.r2.c3`, `hdr1.p1`, `fn1.p1`; Excel `Sheet1!B3`,
+- Addresses: Word and Hangul `p3`, `p3[2:9]`, `t1.r2.c3`, `hdr1.p1`, `fn1.p1`; Excel `Sheet1!B3`,
   `Sheet1!3:5`, `Sheet1!B:B`; PowerPoint `s2.sh3.p1`, `s2.sh[Title 1]`, `s2.notes`.
   They move after insert/delete — read again (or use one `batch`).
 - Quote shell specials: `'Sheet1!B3'`, `'s2.sh[Title 1]'`, `numfmt='#,##0'`.
-- New files: `docu new report.docx "Title"`, `docu new book.xlsx`, `docu new deck.pptx "Title" "Subtitle"`.
+- New files: `docu new report.docx "Title"`, `docu new book.xlsx`, `docu new deck.pptx "Title" "Subtitle"`,
+  `docu new 보고서.hwpx "제목"` (or `.hwp`); `docu convert a.hwp a.hwpx` (and back).
 - Old formats edit in place (text, characters' style, cells); for more, `docu convert old.doc new.docx`
-  (`xls → xlsx`, `ppt → pptx`). Also `docu convert FILE out.md|.txt|.csv|.json|.pdf`.
+  (`xls → xlsx`, `ppt → pptx`, and `odt → docx`, `ods → xlsx`, `odp → pptx`). Also `docu convert FILE out.md|.txt|.csv|.json|.pdf`.
 - `docu render FILE -o out.pdf|png|svg [--pages 2-3]` lays it out as Office does (metric-compatible
-  fonts, Korean included).
+  fonts, Korean included); Hangul documents as Hangul does (rhwp's layout).

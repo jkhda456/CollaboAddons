@@ -192,12 +192,40 @@ pub fn quote_sheet(s: &str) -> String {
         && s.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.')
         && !s.chars().next().unwrap().is_ascii_digit()
         && parse_cell(s).is_none()
-        && col_index(s).is_none();
+        && col_index(s).is_none()
+        && !looks_r1c1(s)
+        && !s.eq_ignore_ascii_case("TRUE")
+        && !s.eq_ignore_ascii_case("FALSE");
     if plain {
         s.to_string()
     } else {
         format!("'{}'", s.replace('\'', "''"))
     }
+}
+
+/// `R2C3`, `R2`, `C3`, `RC`: what Excel would read as an R1C1 reference (so a sheet named so is
+/// quoted).
+fn looks_r1c1(s: &str) -> bool {
+    let u = s.to_ascii_uppercase();
+    let b = u.as_bytes();
+    let mut i = 0;
+    let mut r = false;
+    let mut c = false;
+    if b.get(i) == Some(&b'R') {
+        r = true;
+        i += 1;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+    }
+    if b.get(i) == Some(&b'C') {
+        c = true;
+        i += 1;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+    }
+    (r || c) && i == b.len()
 }
 
 /// Parses `Sheet1!A1:B3`, `'My sheet'!C:C`, `B2`, `3:3`.

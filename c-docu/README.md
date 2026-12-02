@@ -1,9 +1,11 @@
 # c-docu add-on
 
 `docu` (also `collabo-docu`) in the sandbox: office documents on the command line, written for
-agents so that they do not reach for Python to change a Word, Excel or PowerPoint file. It reads,
-edits, creates, converts and renders `.docx`, `.xlsx`, `.pptx` (and their template and macro
-variants) and the older binary `.doc`, `.xls`, `.ppt`.
+agents so that they do not reach for Python to change a Word, Excel, PowerPoint or Hangul file. It
+reads, edits, creates, converts and renders `.docx`, `.xlsx`, `.pptx` (and their template and macro
+variants), the older binary `.doc`, `.xls`, `.ppt`, OpenDocument's `.odt`, `.ods`, `.odp` (and their
+templates and flat XML forms), Hangul's `.hwp` and `.hwpx` (through rhwp, below), `.rtf`, and
+delimited text (`.csv`, `.tsv`); Excel's binary `.xlsb` is read and converted.
 
 The point is **partial editing**. `docu` does not load a document into a model and write a new
 file from it: it changes the text, run, cell, paragraph, style or record an edit names and copies
@@ -30,12 +32,12 @@ $ docu render deck.pptx -o slides.png         # slides-1.png, slides-2.png
 
 | In the guest | What |
 |---|---|
-| `/usr/bin/docu`, `/usr/bin/collabo-docu` | the program (34 MB of wasm) |
+| `/usr/bin/docu`, `/usr/bin/collabo-docu` | the program (51 MB of wasm; rhwp is 17 MB of it) |
 | `/usr/share/docu/fonts` | fonts for rendering: metric-compatible stand-ins for Office's (Carlito for Calibri, Caladea for Cambria, Liberation Sans/Serif/Mono for Arial, Times New Roman, Courier New), Nanum Gothic and Myeongjo (Korean), Droid Sans Fallback (Chinese characters — Hanja, Kanji, Hanzi — and kana), DejaVu Sans and Mono |
 | `/usr/share/doc/docu/AGENTS.md` | the guide for agents: the read–edit–check loop, addresses, every command, per-format notes, pitfalls |
 | `/etc/codex/skills/office-docs/SKILL.md`, `/root/.agent/skills/office-docs/SKILL.md`, `/root/.claude/skills/office-docs/SKILL.md` | the guide as a skill, for Codex, agent and Claude Code |
 
-The image is 60 MB, so the add-on is not bundled in the runtime (`addons/README.md`); an app
+The image is 76 MB, so the add-on is not bundled in the runtime (`addons/README.md`); an app
 takes `out/c-docu.cpio` and `out/c-docu.json`.
 
 ## Turning it on
@@ -85,29 +87,41 @@ One Rust crate (`src/`, about 29,000 lines), no Office or LibreOffice code:
 | `word97.rs`, `word97_docx.rs` | `.doc`: the piece table; edits written as Word's own fast saves (new text and formatting pages appended, the piece table rewritten, every story's positions moved); character and paragraph properties, styles, lists, sections, tables, headers, footnotes and pictures read for conversion |
 | `xls.rs`, `biff.rs`, `convert.rs` | `.xls`: BIFF8 records, the shared string table and cell blocks rebuilt, formulas decompiled, compiled and recalculated; conversion to `.xlsx` |
 | `ppt.rs`, `ppt_pptx.rs` | `.ppt`: the record tree, persist directory and user edits remapped on save, text and its style runs edited; conversion to `.pptx` (shapes, pictures, text with the masters' styles) |
+| `odf.rs`, `odt.rs`, `ods.rs`, `odp.rs` | OpenDocument: the package (zip or flat XML); paragraphs' mixed content edited in place (text directly in the paragraph and in spans, `text:s` spaces, tabs, breaks, fields; what is written encoded as ODF keeps whitespace); a look as an automatic style derived from the one in place and reused when equal; tables' repeated rows and cells split only where written; OpenFormula to and from Excel's syntax for the evaluator, number styles to and from format codes for the shown text; text (body, lists, tables, sections, text boxes, page styles' headers and footers, notes, comments), spreadsheets (cells, formulas, styles, sheets), presentations (slides, shapes, groups, tables, notes) |
+| `odt/to_docx.rs`, `ods/to_xlsx.rs`, `odp/to_pptx.rs` | OpenDocument as Office files, for `convert` and rendering: styles resolved into direct formatting, lists' numbering, tables with merges, pictures, notes, page size and margins, headers and footers; cells' fonts, fills, borders, formats, widths; slides' shapes where they are, bullets, tables, pictures |
+| `rtf.rs`, `rtf/to_docx.rs` | RTF: tokens with their bytes; each character knows the bytes it came from (text, `\'hh` in the font's or document's code page, `\uN` and its fallback); edits splice only those, new text written as RTF wants it, looks as groups, a paragraph's look undone after its mark; headers, footers, footnotes, tables; conversion to `.docx` |
+| `csv.rs` | delimited text as a one-sheet workbook: rows parsed with their source text, untouched rows written back as they were; delimiter sniffed, line ends, BOM and CP949 kept |
+| `xlsb.rs` | Excel's binary workbooks: BIFF12 records (cells, shared strings, formats, fonts, fills, merges, widths), formulas' tokens written out (shared and array formulas, 3-D references, names); conversion to `.xlsx` |
+| `hwp.rs`, `render/hwp.rs` | Hangul documents through [rhwp](https://github.com/edwardkim/rhwp) 0.9.1 (MIT), an HWP/HWPX engine in Rust: its model read into docu's addresses (body paragraphs in document order with those of cells, text boxes and captions; tables; headers, footers, footnotes, endnotes as stories; click-here fields as `field[NAME]`), edits through its editing calls (which lay out again what changed, as Hangul's editor does), the file written by its serializer in its own format; pages drawn by its layout as SVG, PNG through resvg with docu's fonts, PDF through its svg2pdf |
 | `render/` | rendering: the document as Typst source, laid out and drawn by the Typst library (0.15.1, as in the typst add-on): Word's line metrics (OS/2 ascent and descent), spacing, tabs, lists, tables, headers and footers, footnotes, floating shapes; PowerPoint's placeholders, text styles, autofit, preset shapes (LibreOffice's `presetShapeDefinitions.xml`); Excel's column widths, number formats, fills, borders, merges; charts (bar, column, line, area, pie, doughnut, scatter, radar, combinations; Excel's axis scaling); `.doc`/`.xls`/`.ppt` through their conversions |
 
 ## How it is built
 
-`build.sh` (stages, each skipped when up to date; `FORCE=fetch,fonts,src,cross,cpio`, `JOBS=N`,
-`TEST=1` for the unit tests, built natively):
+`build.sh` (stages, each skipped when up to date; `FORCE=fetch,fonts,src,host,cross,cpio`,
+`JOBS=N`; `HOST=1` also builds docu natively for the checks, `ONLY_HOST=1` only that, `TEST=1`
+runs the unit tests natively):
 
 - **fetch** — what `sources.lock` names (fonts, LibreOffice's preset shape definitions), checked
   by sha256, into `build/dl`.
 - **fonts** — `build/fonts` from the downloads.
 - **src** — the crate copied to `build/src`; crates whose `wasm32` cfgs mean "a browser" narrowed
-  to wasm that is not Linux (parking_lot_core, time) and `patches/crates` applied (fontdb reads
-  font files instead of mapping them: the guest has no `mmap`), through `[patch.crates-io]`.
+  to wasm that is not Linux (parking_lot_core, time, chrono's clock, rhwp's canvas and font
+  loading) and `patches/crates` applied (fontdb reads font files instead of mapping them: the guest
+  has no `mmap`; rhwp downloads no web fonts, so it links no HTTP client and no ring, and prints
+  its layout diagnostics only with `DOCU_RHWP_DEBUG` set; rhwp-svg2pdf hashes lengths as 64-bit
+  numbers, so a PDF's font subsets are named in the guest as natively), through `[patch.crates-io]`; libc
+  resolved to the guest toolchain's fork with those patches in place.
+- **host** (`HOST=1`) — the same sources, patches and libc built natively (`build/host/debug/docu`),
+  which `tests/` runs.
 - **cross** — `docu` for `wasm32-unknown-linux-musl` with the guest's Rust toolchain
   (`python/build-rust-toolchain.sh`), release, `panic=abort`, no LTO.
 - **cpio** — `out/c-docu.cpio`, `out/c-docu.json`, `out/licenses/` (the fonts' licenses,
   `crates.txt`: every crate linked in with its license).
 
-Natively, for development and the checks (on this aarch64 machine, with clang-19 as the linker):
+Natively, for development and the checks (clang-19 as the linker; rhwp adds a few minutes):
 
 ```sh
-CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=clang-19 CC_aarch64_unknown_linux_gnu=clang-19 \
-  cargo build --target-dir build/host
+ONLY_HOST=1 ./build.sh          # build/host/debug/docu, as the checks want it
 DOCU_FONT_PATH=build/fonts DOCU_SYSTEM_FONTS=0 build/host/debug/docu render f.docx -o f.png
 ```
 
@@ -124,15 +138,28 @@ uses what the guest has).
   references moved, the old formats edited, new documents, conversions, rendering; when
   LibreOffice is there (`DOCU_SOFFICE`, `soffice` on `PATH`, `~/.local/bin/soffice`), that it
   opens what docu wrote and sees the edits (`.xlsx`, `.doc`, `.xls`, `.ppt`).
+- `test_hwp.py` — Hangul documents, natively, on Hangul's own files (`tests/samples.lock`:
+  hwplib's, hwpxlib's and pyhwp's samples at fixed commits, downloaded into `build/dl/samples`):
+  reading (tables, headers, notes, text boxes, fields, old Hangul), edits in the body, cells,
+  headers, notes, text boxes and fields, that a `.hwp` keeps every other stream byte for byte,
+  new tables, pictures and documents, hwp ↔ hwpx, Markdown, PNG/PDF/SVG, distribution and
+  password-protected files refused; when pyhwp's `hwp5txt` is there (`DOCU_HWP5TXT`), that an
+  independent reader sees the edits.
+- `test_odf.py` — OpenDocument, natively, on LibreOffice's saves of the fixtures (`tests/odf`): reading,
+  that edits are partial (one part, inside one paragraph), edits of every kind, recalculation, sheets
+  and slides, conversion and rendering; when LibreOffice is there, that it reads the edits.
+- `test_text.py` — RTF (LibreOffice's save, `tests/legacy/report.rtf`): edits change only their bytes;
+  CSV/TSV row-by-row with CP949 kept; `.xlsb` (calamine's samples, MIT) read — formulas compared
+  with the text the samples hold — and converted; `.cell` opened as `.xlsx`; LibreOffice's reading.
 - `test_guest.py` — in the guest (the runtime in `dist/runtime`, `COLLABO_RUNTIME`, `DOCU_ENGINE`,
-  `DOCU_KERNEL`, `DOCU_CPIO`): what the add-on installs, and `tests/edits.sh` — 75 commands
-  over all six formats, reading, editing, making, converting and rendering — run in the guest
+  `DOCU_KERNEL`, `DOCU_CPIO`): what the add-on installs, and `tests/edits.sh` — 129 commands
+  over all the formats, reading, editing, making, converting and rendering — run in the guest
   and natively: the same output and the same files, byte for byte.
 
 `tests/fixtures.py` makes the test documents as Office writes them (runs split mid-word, rsids,
 fields, hyperlinks, text boxes with fallbacks, footnotes, comments, tracked changes, merged
 cells, shared formulas, a theme, a master and layouts); `tests/legacy` holds LibreOffice's
-`.doc`, `.xls` and `.ppt` saves of them.
+`.doc`, `.xls` and `.ppt` saves of them, `tests/odf` its `.odt`, `.ods`, `.odp`, `.fodt`, `.fods`.
 
 ## Not there (yet)
 
@@ -142,5 +169,15 @@ cells, shared formulas, a theme, a master and layouts); `tests/legacy` holds Lib
 - Editing: chart formatting (colors, axes) is not edited, only data and titles; comments and
   tracked changes (read as accepted text) are not edited;
   `.doc`/`.xls`/`.ppt` take text, character formatting and cells — convert them for more.
-- No ODF (`.odt`, `.ods`, `.odp`) or HWP/HWPX.
+- Hangul documents are not edited in part as the Office formats are: rhwp writes the file anew
+  from its model (a `.hwp` keeps every stream but the body's and DocInfo byte for byte and gains
+  rhwp's small `RhwpLineSegTags` stream; a `.hwpx` has its XML parts written again). Not edited
+  there yet: tables inside headers and notes, memos, equations, chart data, cell borders and fills,
+  named styles.
+- RTF: list numbers, comments, shapes and fields' instructions are kept but not shown or edited;
+  `.xlsb` is not edited in place (converted); CSV has no formatting.
+- OpenDocument: no sheet rows or columns inserted or deleted, no pictures or charts edited, no
+  slides added or hidden, comments and tracked changes not edited (convert to the Office format for
+  those); rendering goes through the Office conversion (text boxes follow their anchors, master
+  pages' shapes are not drawn).
 - Encrypted (password-protected) files are refused.
