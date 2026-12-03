@@ -1,0 +1,44 @@
+syscall.Chdir for wasip1 also changes the process's working directory, through the collabo
+runtime's chdir import (runtime/wasi.c): WASI has none, Go keeps its own, and C code beside the
+program (SQLite, in the c-sql add-on) resolved relative paths against the directory the process
+started in instead.
+
+diff -ruN a/src/syscall/chdir_collabo_wasip1.go b/src/syscall/chdir_collabo_wasip1.go
+--- a/src/syscall/chdir_collabo_wasip1.go	1970-01-01 00:00:00.000000000 +0000
++++ b/src/syscall/chdir_collabo_wasip1.go	2026-11-21 20:51:37.278191899 +0000
+@@ -0,0 +1,24 @@
++// Copyright 2026 The collaboCore authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build wasip1
++
++package syscall
++
++import "unsafe"
++
++// WASI preview 1 has no working directory: Go keeps one of its own (cwd) and
++// resolves paths against it. A runtime with the "collabo" host module (the
++// c-sql add-on's) changes the process's own as well, so that C code linked
++// beside the program (SQLite) finds relative paths where Go does.
++//
++//go:wasmimport collabo chdir
++//go:noescape
++func collabo_chdir(path unsafe.Pointer, n int32) Errno
++
++func chdirHost(path string) {
++	if path != "" {
++		collabo_chdir(unsafe.Pointer(unsafe.StringData(path)), int32(len(path)))
++	}
++}
+diff -ruN a/src/syscall/fs_wasip1.go b/src/syscall/fs_wasip1.go
+--- a/src/syscall/fs_wasip1.go	2026-11-02 20:36:20.000000000 +0000
++++ b/src/syscall/fs_wasip1.go	2026-11-21 20:51:37.277610643 +0000
+@@ -824,6 +824,7 @@
+ 		return ENOTDIR
+ 	}
+ 	cwd = path
++	chdirHost(path)
+ 	return nil
+ }
+ 

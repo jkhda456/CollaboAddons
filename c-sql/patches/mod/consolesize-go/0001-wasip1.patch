@@ -1,0 +1,26 @@
+GetConsoleSize for wasip1 (tblfmt and usql ask it), from the c-sql runtime's collabo.tty_size.
+
+--- /dev/null
++++ b/consolesize_wasip1.go
+@@ -0,0 +1,21 @@
++//go:build wasip1
++
++package consolesize
++
++import "unsafe"
++
++// The terminal's size from the c-sql add-on's runtime (TIOCGWINSZ on the
++// program's standard output); 0, 0 when it is not a terminal.
++//
++//go:wasmimport collabo tty_size
++func ttySize(fd int32, cols, rows unsafe.Pointer) int32
++
++// GetConsoleSize returns the current number of columns and rows in the active console window.
++// The return value of this function is in the order of cols, rows.
++func GetConsoleSize() (int, int) {
++	var cols, rows uint32
++	if ttySize(1, unsafe.Pointer(&cols), unsafe.Pointer(&rows)) != 0 {
++		return 0, 0
++	}
++	return int(cols), int(rows)
++}

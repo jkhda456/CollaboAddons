@@ -1,0 +1,48 @@
+os/signal for wasip1: no loop waiting for signals. WASI has none, and wasip1's runtime waits for one
+by spinning (notetsleepg yields and reschedules in a loop), so once a program called Notify
+(usql's statements do, for Ctrl-C) that goroutine was always runnable: with one thread and no
+sysmon the net poller hardly ran, and a server accepted no more connections. Stop no longer waits
+for the loop to be idle when there is none (it waited forever: signalWaitUntilIdle wants the
+loop's state).
+
+diff -ruN a/src/os/signal/signal.go b/src/os/signal/signal.go
+--- a/src/os/signal/signal.go	2026-11-02 20:36:20.000000000 +0000
++++ b/src/os/signal/signal.go	2026-11-21 21:19:55.987210305 +0000
+@@ -224,7 +224,11 @@
+ 
+ 	handlers.Unlock()
+ 
+-	signalWaitUntilIdle()
++	// Without the loop (wasip1, signal_unix.go) nothing is delivered, and
++	// nothing would ever make the runtime's signal state the one waited for.
++	if watchSignalLoop != nil {
++		signalWaitUntilIdle()
++	}
+ 
+ 	handlers.Lock()
+ 
+diff -ruN a/src/os/signal/signal_unix.go b/src/os/signal/signal_unix.go
+--- a/src/os/signal/signal_unix.go	2026-11-02 20:36:20.000000000 +0000
++++ b/src/os/signal/signal_unix.go	2026-11-21 21:19:55.987187148 +0000
+@@ -8,6 +8,7 @@
+ 
+ import (
+ 	"os"
++	"runtime"
+ 	"syscall"
+ )
+ 
+@@ -25,6 +26,13 @@
+ }
+ 
+ func init() {
++	// WASI has no signals to deliver, and wasip1's runtime waits for one by
++	// spinning (notetsleepg: sched_yield and Gosched): the loop would keep the
++	// program's one thread busy, and the net poller would hardly run. Notify
++	// still records the channels; nothing is ever sent on them.
++	if runtime.GOOS == "wasip1" {
++		return
++	}
+ 	watchSignalLoop = loop
+ }
+ 

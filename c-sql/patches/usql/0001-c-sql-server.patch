@@ -1,0 +1,147 @@
+The c-sql server in usql: `usql --c-sql-server SOCKET` runs it (main.go; the server is the
+package csql, and env/csql.go and handler/csql.go, which the add-on adds as files). Statements
+run under env.Context() instead of context.Background(), so that a request's timeout and
+`c-sql cancel` stop them (handler/handler.go, metacmd/cmds.go). On other platforms and in
+usql's own command line env.Context() is context.Background(), as before.
+
+--- a/main.go
++++ b/main.go
+@@ -14,6 +14,7 @@
+ 	"strings"
+ 
+ 	"github.com/xo/rline"
++	"github.com/xo/usql/csql"
+ 	"github.com/xo/usql/drivers"
+ 	"github.com/xo/usql/handler"
+ 	"github.com/xo/usql/internal"
+@@ -21,6 +22,10 @@
+ )
+ 
+ func main() {
++	// the c-sql server (collaboCore's c-sql add-on), which its client starts
++	if len(os.Args) > 1 && os.Args[1] == "--c-sql-server" {
++		os.Exit(csql.Main(os.Args[2:]))
++	}
+ 	// get available drivers and known build tags
+ 	available, known := drivers.Available(), internal.KnownBuildTags()
+ 	// report if database is supported
+--- a/handler/handler.go
++++ b/handler/handler.go
+@@ -371,7 +371,7 @@
+ 		// the end of its output
+ 		out = h.l
+ 	}
+-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
++	ctx, stop := signal.NotifyContext(env.Context(), os.Interrupt)
+ 	defer stop()
+ 	err := h.Execute(ctx, out, opt, h.lastExec, h.unbind()...)
+ 	if err == nil {
+@@ -905,7 +905,7 @@
+ 	case h.db == nil:
+ 		return nil
+ 	case h.conn == nil:
+-		conn, err := drivers.NewSession(context.Background(), h.db)
++		conn, err := drivers.NewSession(env.Context(), h.db)
+ 		if err != nil {
+ 			return h.db
+ 		}
+@@ -1805,7 +1805,7 @@
+ 
+ // Begin begins a transaction.
+ func (h *Handler) Begin(txOpts *sql.TxOptions) error {
+-	return h.BeginTx(context.Background(), txOpts)
++	return h.BeginTx(env.Context(), txOpts)
+ }
+ 
+ // Begin begins a transaction in a context.
+--- a/metacmd/cmds.go
++++ b/metacmd/cmds.go
+@@ -2,7 +2,6 @@
+ 
+ import (
+ 	"bufio"
+-	"context"
+ 	"database/sql"
+ 	"errors"
+ 	"fmt"
+@@ -343,7 +342,7 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
++	ctx, cancel := signal.NotifyContext(env.Context(), os.Interrupt)
+ 	defer cancel()
+ 	return p.Handler.Open(ctx, vals...)
+ }
+@@ -367,7 +366,7 @@
+ 		fmt.Fprintln(p.Handler.Stdout(), text.NotConnected)
+ 		return nil
+ 	}
+-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
++	ctx, cancel := signal.NotifyContext(env.Context(), os.Interrupt)
+ 	defer cancel()
+ 	var values [][]any
+ 	add := func(name, value string) {
+@@ -506,7 +505,7 @@
+ //	ef	[FUNCNAME [LINE]]	edit function definition with external editor
+ //	ev	[VIEWNAME [LINE]]	edit view definition with external editor
+ func EditSource(p *Params) error {
+-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
++	ctx, cancel := signal.NotifyContext(env.Context(), os.Interrupt)
+ 	defer cancel()
+ 	params, err := p.Patterns()
+ 	if err != nil {
+@@ -808,7 +807,7 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	ctx := context.Background()
++	ctx := env.Context()
+ 	stdout := p.Handler.Stdout
+ 	stderr := p.Handler.IO().Stderr
+ 	srcDb, err := drivers.Open(ctx, src, stdout, stderr)
+@@ -878,7 +877,7 @@
+ 			return err
+ 		}
+ 	}
+-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
++	ctx, cancel := signal.NotifyContext(env.Context(), os.Interrupt)
+ 	defer cancel()
+ 	write := func(out io.Writer) error {
+ 		w := bufio.NewWriter(out)
+@@ -1433,7 +1432,7 @@
+ //	lo_list[x+]:dl
+ //	z[Sx]	[PATTERN]	same as \dp
+ func Describe(p *Params) error {
+-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
++	ctx, cancel := signal.NotifyContext(env.Context(), os.Interrupt)
+ 	defer cancel()
+ 	m, err := p.Handler.Formatter(ctx)
+ 	if err != nil {
+@@ -1501,7 +1500,7 @@
+ //	sf[+]	FUNCNAME	show a function's definition
+ //	sv[+]	VIEWNAME	show a view's definition
+ func ShowSource(p *Params) error {
+-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
++	ctx, cancel := signal.NotifyContext(env.Context(), os.Interrupt)
+ 	defer cancel()
+ 	m, err := p.Handler.Formatter(ctx)
+ 	if err != nil {
+@@ -1530,7 +1529,7 @@
+ //
+ //	ss[+]	TABLE [k]	show stats for the columns of a table
+ func Stats(p *Params) error {
+-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
++	ctx, cancel := signal.NotifyContext(env.Context(), os.Interrupt)
+ 	defer cancel()
+ 	m, err := p.Handler.Formatter(ctx)
+ 	if err != nil {
+@@ -1634,7 +1633,7 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
++	ctx, cancel := signal.NotifyContext(env.Context(), os.Interrupt)
+ 	defer cancel()
+ 	var opts []dbfwd.Option
+ 	if l := p.Handler.IO(); l.Interactive() {

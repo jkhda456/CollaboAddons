@@ -1,0 +1,874 @@
+Real sockets for GOOS=wasip1 on a runtime with the "collabo" host module (the c-sql add-on's
+runtime/wasi.c). WASI preview 1 has none, and Go's wasip1 port fakes the network in memory
+(net_fake.go); usql's database drivers need TCP, UDP (DNS) and Unix sockets.
+
+- syscall/net_collabo_wasip1.go (new): Socket, Bind, Connect, Listen, GetsockoptInt,
+  SetsockoptInt, Getsockname, Getpeername over the collabo imports (sock_open, sock_bind,
+  sock_connect, sock_listen, sock_getopt, sock_setopt, sock_name); addresses as Linux's struct
+  sockaddr bytes; more option names (SOL_SOCKET, SO_KEEPALIVE, TCP_NODELAY, ...).
+  syscall/net_wasip1.go: their ENOSYS stubs gone; Accept also gives the peer's address.
+- net/sock_wasip1.go (new): socket() dials and listens as sock_posix.go does on Unix (connect
+  in progress waited for with the net poller, SO_ERROR, context and deadline), and falls back to
+  the fake network when the runtime answers ENOSYS; setOpt for the socket options.
+  net/net_fake.go: socket/sysSocket renamed fakeSocket/fakeSysSocket; net/net_fake_js.go (new)
+  keeps js/wasm on them. net/fd_fake.go: an accepted connection has its listener's network and
+  real addresses. net/ipsock_posix.go: wasip1 probes the stack when it is real.
+  net/sockopt_fake.go, net/tcpsockopt_stub.go: TCP_NODELAY, keepalive, buffer sizes and linger
+  set on real sockets. net/sock_real_other.go (new): hasRealSockets elsewhere.
+- crypto/x509/root_wasip1.go (new): Linux's certificate files and directories (root_wasm.go
+  now js only), as the program runs on a Linux system's files.
+
+diff -ruN a/src/crypto/x509/root_wasip1.go b/src/crypto/x509/root_wasip1.go
+--- a/src/crypto/x509/root_wasip1.go	1970-01-01 00:00:00.000000000 +0000
++++ b/src/crypto/x509/root_wasip1.go	2026-11-21 19:39:00.000866522 +0000
+@@ -0,0 +1,26 @@
++// Copyright 2026 The collaboCore authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build wasip1
++
++package x509
++
++// A wasip1 program can run on a runtime that gives it the files of a Linux
++// system (collaboCore's c-sql add-on): Linux's places, as root_linux.go.
++
++// Possible certificate files; stop after finding one.
++var certFiles = []string{
++	"/etc/ssl/certs/ca-certificates.crt",                // Debian/Ubuntu/Gentoo etc.
++	"/etc/pki/tls/certs/ca-bundle.crt",                  // Fedora/RHEL 6
++	"/etc/ssl/ca-bundle.pem",                            // OpenSUSE
++	"/etc/pki/tls/cacert.pem",                           // OpenELEC
++	"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", // CentOS/RHEL 7
++	"/etc/ssl/cert.pem",                                 // Alpine Linux
++}
++
++// Possible directories with certificate files; all will be read.
++var certDirectories = []string{
++	"/etc/ssl/certs",     // SLES10/SLES11, https://golang.org/issue/12139
++	"/etc/pki/tls/certs", // Fedora/RHEL
++}
+diff -ruN a/src/crypto/x509/root_wasm.go b/src/crypto/x509/root_wasm.go
+--- a/src/crypto/x509/root_wasm.go	2026-11-21 19:38:59.958560769 +0000
++++ b/src/crypto/x509/root_wasm.go	2026-11-21 19:38:59.963262361 +0000
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build wasm
++//go:build wasm && !wasip1
+ 
+ package x509
+ 
+diff -ruN a/src/net/fd_fake.go b/src/net/fd_fake.go
+--- a/src/net/fd_fake.go	2026-11-21 19:38:59.899887554 +0000
++++ b/src/net/fd_fake.go	2026-11-21 19:38:59.909910904 +0000
+@@ -86,18 +86,19 @@
+ 	if fd.fakeNetFD != nil {
+ 		return fd.fakeNetFD.accept(fd.laddr)
+ 	}
+-	d, _, errcall, err := fd.pfd.Accept()
++	d, rsa, errcall, err := fd.pfd.Accept()
+ 	if err != nil {
+ 		if errcall != "" {
+ 			err = wrapSyscallError(errcall, err)
+ 		}
+ 		return nil, err
+ 	}
+-	netfd = newFD("tcp", d)
++	netfd = newFD(fd.net, d)
+ 	if err = netfd.init(); err != nil {
+ 		netfd.Close()
+ 		return nil, err
+ 	}
++	acceptedAddrs(fd, netfd, rsa)
+ 	return netfd, nil
+ }
+ 
+diff -ruN a/src/net/ipsock_posix.go b/src/net/ipsock_posix.go
+--- a/src/net/ipsock_posix.go	2026-11-21 19:38:59.901914974 +0000
++++ b/src/net/ipsock_posix.go	2026-11-21 19:38:59.923214282 +0000
+@@ -26,8 +26,15 @@
+ // general. Unfortunately, we need to run on kernels built without
+ // IPv6 support too. So probe the kernel to figure it out.
+ func (p *ipStackCapabilities) probe() {
++	if runtime.GOOS == "wasip1" && !hasRealSockets() {
++		// faked; see net_fake.go
++		p.ipv4Enabled = true
++		p.ipv6Enabled = true
++		p.ipv4MappedIPv6Enabled = true
++		return
++	}
+ 	switch runtime.GOOS {
+-	case "js", "wasip1":
++	case "js":
+ 		// Both ipv4 and ipv6 are faked; see net_fake.go.
+ 		p.ipv4Enabled = true
+ 		p.ipv6Enabled = true
+diff -ruN a/src/net/net_fake.go b/src/net/net_fake.go
+--- a/src/net/net_fake.go	2026-11-21 19:38:59.902192037 +0000
++++ b/src/net/net_fake.go	2026-11-21 19:38:59.925330535 +0000
+@@ -40,9 +40,9 @@
+ 	}
+ }
+ 
+-// socket returns a network file descriptor that is ready for
++// fakeSocket returns a network file descriptor that is ready for
+ // I/O using the fake network.
+-func socket(ctx context.Context, net string, family, sotype, proto int, ipv6only bool, laddr, raddr sockaddr, ctrlCtxFn func(context.Context, string, string, syscall.RawConn) error) (*netFD, error) {
++func fakeSocket(ctx context.Context, net string, family, sotype, proto int, ipv6only bool, laddr, raddr sockaddr, ctrlCtxFn func(context.Context, string, string, syscall.RawConn) error) (*netFD, error) {
+ 	if raddr != nil && ctrlCtxFn != nil {
+ 		return nil, os.NewSyscallError("socket", syscall.ENOTSUP)
+ 	}
+@@ -682,7 +682,7 @@
+ 	return true
+ }
+ 
+-func sysSocket(family, sotype, proto int) (int, error) {
++func fakeSysSocket(family, sotype, proto int) (int, error) {
+ 	return 0, os.NewSyscallError("sysSocket", syscall.ENOSYS)
+ }
+ 
+diff -ruN a/src/net/net_fake_js.go b/src/net/net_fake_js.go
+--- a/src/net/net_fake_js.go	1970-01-01 00:00:00.000000000 +0000
++++ b/src/net/net_fake_js.go	2026-11-21 19:38:59.932986207 +0000
+@@ -0,0 +1,36 @@
++// Copyright 2026 The collaboCore authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build js
++
++package net
++
++import (
++	"context"
++	"syscall"
++)
++
++// js/wasm has only the fake network; wasip1 has real sockets when its
++// runtime does (sock_wasip1.go).
++
++func socket(ctx context.Context, net string, family, sotype, proto int, ipv6only bool, laddr, raddr sockaddr, ctrlCtxFn func(context.Context, string, string, syscall.RawConn) error) (*netFD, error) {
++	return fakeSocket(ctx, net, family, sotype, proto, ipv6only, laddr, raddr, ctrlCtxFn)
++}
++
++func sysSocket(family, sotype, proto int) (int, error) {
++	return fakeSysSocket(family, sotype, proto)
++}
++
++func hasRealSockets() bool { return false }
++
++func acceptedAddrs(ln, c *netFD, rsa syscall.Sockaddr) {}
++
++func boolint(b bool) int {
++	if b {
++		return 1
++	}
++	return 0
++}
++
++func setOpt(fd *netFD, opt sockOpt, value int) error { return syscall.ENOPROTOOPT }
+diff -ruN a/src/net/sockopt_fake.go b/src/net/sockopt_fake.go
+--- a/src/net/sockopt_fake.go	2026-11-21 19:38:59.902705539 +0000
++++ b/src/net/sockopt_fake.go	2026-11-21 19:38:59.928640130 +0000
+@@ -24,23 +24,41 @@
+ 	if fd.fakeNetFD != nil {
+ 		return fd.fakeNetFD.setReadBuffer(bytes)
+ 	}
+-	return syscall.ENOPROTOOPT
++	return setOpt(fd, optRcvBuf, bytes)
+ }
+ 
+ func setWriteBuffer(fd *netFD, bytes int) error {
+ 	if fd.fakeNetFD != nil {
+ 		return fd.fakeNetFD.setWriteBuffer(bytes)
+ 	}
+-	return syscall.ENOPROTOOPT
++	return setOpt(fd, optSndBuf, bytes)
+ }
+ 
+ func setKeepAlive(fd *netFD, keepalive bool) error {
+-	return syscall.ENOPROTOOPT
++	if fd.fakeNetFD != nil {
++		return syscall.ENOPROTOOPT
++	}
++	return setOpt(fd, optKeepAlive, boolint(keepalive))
+ }
+ 
+ func setLinger(fd *netFD, sec int) error {
+ 	if fd.fakeNetFD != nil {
+ 		return fd.fakeNetFD.setLinger(sec)
+ 	}
+-	return syscall.ENOPROTOOPT
++	return setOpt(fd, optLinger, sec)
+ }
++
++// The options that a real socket can take (sock_wasip1.go); with none, the
++// fake network's answer, ENOPROTOOPT.
++type sockOpt int
++
++const (
++	optRcvBuf sockOpt = iota
++	optSndBuf
++	optKeepAlive
++	optLinger
++	optNoDelay
++	optKeepIdle
++	optKeepIntvl
++	optKeepCnt
++)
+diff -ruN a/src/net/sock_real_other.go b/src/net/sock_real_other.go
+--- a/src/net/sock_real_other.go	1970-01-01 00:00:00.000000000 +0000
++++ b/src/net/sock_real_other.go	2026-11-21 19:38:59.932992797 +0000
+@@ -0,0 +1,11 @@
++// Copyright 2026 The collaboCore authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build !js && !wasip1
++
++package net
++
++// hasRealSockets reports whether the sockets are the system's; only js and
++// wasip1 can have the fake network (net_fake.go).
++func hasRealSockets() bool { return true }
+diff -ruN a/src/net/sock_wasip1.go b/src/net/sock_wasip1.go
+--- a/src/net/sock_wasip1.go	1970-01-01 00:00:00.000000000 +0000
++++ b/src/net/sock_wasip1.go	2026-11-21 19:38:59.932977811 +0000
+@@ -0,0 +1,322 @@
++// Copyright 2026 The collaboCore authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build wasip1
++
++// Real sockets for wasip1, on a runtime with the "collabo" host module (see
++// syscall/net_collabo_wasip1.go): TCP, UDP and Unix sockets, dialed and
++// listened as sock_posix.go does on Unix, with the runtime's net poller
++// (poll_oneoff) waiting for them. A runtime without that module answers
++// ENOSYS, and then the fake network of net_fake.go is used as before.
++
++package net
++
++import (
++	"context"
++	"internal/poll"
++	"os"
++	"runtime"
++	"syscall"
++)
++
++// realSockets reports whether the runtime has sockets; it is found out on the
++// first socket.
++var realSockets = -1
++
++func sysSocket(family, sotype, proto int) (int, error) {
++	s, err := syscall.Socket(family, sotype, proto)
++	if err != nil {
++		return -1, os.NewSyscallError("socket", err)
++	}
++	return s, nil
++}
++
++func socket(ctx context.Context, net string, family, sotype, proto int, ipv6only bool, laddr, raddr sockaddr, ctrlCtxFn func(context.Context, string, string, syscall.RawConn) error) (*netFD, error) {
++	if realSockets == 0 {
++		return fakeSocket(ctx, net, family, sotype, proto, ipv6only, laddr, raddr, ctrlCtxFn)
++	}
++	s, err := syscall.Socket(family, sotype, proto)
++	if err == syscall.ENOSYS && realSockets < 0 {
++		realSockets = 0
++		return fakeSocket(ctx, net, family, sotype, proto, ipv6only, laddr, raddr, ctrlCtxFn)
++	}
++	if err != nil {
++		return nil, os.NewSyscallError("socket", err)
++	}
++	realSockets = 1
++	if family == syscall.AF_INET6 && sotype != syscall.SOCK_RAW {
++		v := 0
++		if ipv6only {
++			v = 1
++		}
++		syscall.SetsockoptInt(s, syscall.IPPROTO_IPV6, syscall.IPV6_V6ONLY, v)
++	}
++	if (sotype == syscall.SOCK_DGRAM || sotype == syscall.SOCK_RAW) && family != syscall.AF_UNIX {
++		syscall.SetsockoptInt(s, syscall.SOL_SOCKET, syscall.SO_BROADCAST, 1)
++	}
++	fd := newPollFD(net, poll.FD{
++		Sysfd:         s,
++		IsStream:      sotype == syscall.SOCK_STREAM,
++		ZeroReadIsEOF: sotype != syscall.SOCK_DGRAM && sotype != syscall.SOCK_RAW,
++	})
++	fd.family, fd.sotype = family, sotype
++
++	if laddr != nil && raddr == nil {
++		switch sotype {
++		case syscall.SOCK_STREAM, syscall.SOCK_SEQPACKET:
++			if err := fd.listenStream(ctx, laddr, listenerBacklog(), ctrlCtxFn); err != nil {
++				fd.Close()
++				return nil, err
++			}
++			return fd, nil
++		case syscall.SOCK_DGRAM:
++			if err := fd.listenDatagram(ctx, laddr, ctrlCtxFn); err != nil {
++				fd.Close()
++				return nil, err
++			}
++			return fd, nil
++		}
++	}
++	if err := fd.dial(ctx, laddr, raddr, ctrlCtxFn); err != nil {
++		fd.Close()
++		return nil, err
++	}
++	return fd, nil
++}
++
++func (fd *netFD) ctrlNetwork() string {
++	switch fd.net {
++	case "unix", "unixgram", "unixpacket":
++		return fd.net
++	}
++	switch fd.net[len(fd.net)-1] {
++	case '4', '6':
++		return fd.net
++	}
++	if fd.family == syscall.AF_INET {
++		return fd.net + "4"
++	}
++	return fd.net + "6"
++}
++
++func (fd *netFD) dial(ctx context.Context, laddr, raddr sockaddr, ctrlCtxFn func(context.Context, string, string, syscall.RawConn) error) error {
++	if ctrlCtxFn != nil {
++		c := newRawConn(fd)
++		var ctrlAddr string
++		if raddr != nil {
++			ctrlAddr = raddr.String()
++		} else if laddr != nil {
++			ctrlAddr = laddr.String()
++		}
++		if err := ctrlCtxFn(ctx, fd.ctrlNetwork(), ctrlAddr, c); err != nil {
++			return err
++		}
++	}
++	var lsa syscall.Sockaddr
++	var err error
++	if laddr != nil {
++		if lsa, err = laddr.sockaddr(fd.family); err != nil {
++			return err
++		} else if lsa != nil {
++			if err = syscall.Bind(fd.pfd.Sysfd, lsa); err != nil {
++				return os.NewSyscallError("bind", err)
++			}
++		}
++	}
++	var rsa, crsa syscall.Sockaddr
++	if raddr != nil {
++		if rsa, err = raddr.sockaddr(fd.family); err != nil {
++			return err
++		}
++		if crsa, err = fd.connect(ctx, rsa); err != nil {
++			return err
++		}
++		fd.isConnected = true
++	} else if err := fd.init(); err != nil {
++		return err
++	}
++	lsa, _ = syscall.Getsockname(fd.pfd.Sysfd)
++	if crsa != nil {
++		fd.setAddr(fd.addrFunc()(lsa), fd.addrFunc()(crsa))
++	} else if rsa, _ = syscall.Getpeername(fd.pfd.Sysfd); rsa != nil {
++		fd.setAddr(fd.addrFunc()(lsa), fd.addrFunc()(rsa))
++	} else {
++		fd.setAddr(fd.addrFunc()(lsa), raddr)
++	}
++	return nil
++}
++
++func (fd *netFD) connect(ctx context.Context, ra syscall.Sockaddr) (rsa syscall.Sockaddr, ret error) {
++	switch err := syscall.Connect(fd.pfd.Sysfd, ra); err {
++	case syscall.EINPROGRESS, syscall.EALREADY, syscall.EINTR, syscall.EAGAIN:
++	case nil, syscall.EISCONN:
++		select {
++		case <-ctx.Done():
++			return nil, mapErr(ctx.Err())
++		default:
++		}
++		if err := fd.pfd.Init(fd.net, true); err != nil {
++			return nil, err
++		}
++		runtime.KeepAlive(fd)
++		return nil, nil
++	default:
++		return nil, os.NewSyscallError("connect", err)
++	}
++	if err := fd.pfd.Init(fd.net, true); err != nil {
++		return nil, err
++	}
++	if ctxDone := ctx.Done(); ctxDone != nil {
++		if deadline, hasDeadline := ctx.Deadline(); hasDeadline {
++			fd.pfd.SetWriteDeadline(deadline)
++			defer fd.pfd.SetWriteDeadline(noDeadline)
++		}
++		stop := context.AfterFunc(ctx, func() {
++			_ = fd.pfd.SetWriteDeadline(aLongTimeAgo)
++		})
++		defer func() {
++			if !stop() && ret == nil {
++				ret = mapErr(ctx.Err())
++			}
++		}()
++	}
++	for {
++		if err := fd.pfd.WaitWrite(); err != nil {
++			select {
++			case <-ctx.Done():
++				return nil, mapErr(ctx.Err())
++			default:
++			}
++			return nil, err
++		}
++		nerr, err := syscall.GetsockoptInt(fd.pfd.Sysfd, syscall.SOL_SOCKET, syscall.SO_ERROR)
++		if err != nil {
++			return nil, os.NewSyscallError("getsockopt", err)
++		}
++		switch err := syscall.Errno(nerr); err {
++		case syscall.EINPROGRESS, syscall.EALREADY, syscall.EINTR:
++		case syscall.EISCONN:
++			return nil, nil
++		case syscall.Errno(0):
++			if rsa, err := syscall.Getpeername(fd.pfd.Sysfd); err == nil {
++				return rsa, nil
++			}
++		default:
++			return nil, os.NewSyscallError("connect", err)
++		}
++		runtime.KeepAlive(fd)
++	}
++}
++
++func (fd *netFD) listenStream(ctx context.Context, laddr sockaddr, backlog int, ctrlCtxFn func(context.Context, string, string, syscall.RawConn) error) error {
++	if fd.family != syscall.AF_UNIX {
++		syscall.SetsockoptInt(fd.pfd.Sysfd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
++	}
++	lsa, err := laddr.sockaddr(fd.family)
++	if err != nil {
++		return err
++	}
++	if ctrlCtxFn != nil {
++		c := newRawConn(fd)
++		if err := ctrlCtxFn(ctx, fd.ctrlNetwork(), laddr.String(), c); err != nil {
++			return err
++		}
++	}
++	if err = syscall.Bind(fd.pfd.Sysfd, lsa); err != nil {
++		return os.NewSyscallError("bind", err)
++	}
++	if err = syscall.Listen(fd.pfd.Sysfd, backlog); err != nil {
++		return os.NewSyscallError("listen", err)
++	}
++	if err = fd.init(); err != nil {
++		return err
++	}
++	lsa, _ = syscall.Getsockname(fd.pfd.Sysfd)
++	fd.setAddr(fd.addrFunc()(lsa), nil)
++	return nil
++}
++
++func (fd *netFD) listenDatagram(ctx context.Context, laddr sockaddr, ctrlCtxFn func(context.Context, string, string, syscall.RawConn) error) error {
++	lsa, err := laddr.sockaddr(fd.family)
++	if err != nil {
++		return err
++	}
++	if ctrlCtxFn != nil {
++		c := newRawConn(fd)
++		if err := ctrlCtxFn(ctx, fd.ctrlNetwork(), laddr.String(), c); err != nil {
++			return err
++		}
++	}
++	if err = syscall.Bind(fd.pfd.Sysfd, lsa); err != nil {
++		return os.NewSyscallError("bind", err)
++	}
++	if err = fd.init(); err != nil {
++		return err
++	}
++	lsa, _ = syscall.Getsockname(fd.pfd.Sysfd)
++	fd.setAddr(fd.addrFunc()(lsa), nil)
++	return nil
++}
++
++// acceptedAddrs gives a connection accepted on a listener of this file its
++// addresses. A listener made from a preopened socket (FileListener) has no
++// family, and its connections keep the empty TCP addresses of newPollFD.
++func acceptedAddrs(ln, c *netFD, rsa syscall.Sockaddr) {
++	if ln.family == 0 {
++		return
++	}
++	c.family, c.sotype = ln.family, ln.sotype
++	lsa, _ := syscall.Getsockname(c.pfd.Sysfd)
++	c.setAddr(c.addrFunc()(lsa), c.addrFunc()(rsa))
++}
++
++
++func hasRealSockets() bool {
++	if realSockets < 0 {
++		s, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
++		if err == syscall.ENOSYS {
++			realSockets = 0
++		} else {
++			realSockets = 1
++			if err == nil {
++				poll.CloseFunc(s)
++			}
++		}
++	}
++	return realSockets == 1
++}
++
++func boolint(b bool) int {
++	if b {
++		return 1
++	}
++	return 0
++}
++
++func setOpt(fd *netFD, opt sockOpt, value int) error {
++	level, name := syscall.SOL_SOCKET, 0
++	switch opt {
++	case optRcvBuf:
++		name = syscall.SO_RCVBUF
++	case optSndBuf:
++		name = syscall.SO_SNDBUF
++	case optKeepAlive:
++		name = syscall.SO_KEEPALIVE
++	case optLinger:
++		name = syscall.SO_LINGER
++	case optNoDelay:
++		level, name = syscall.IPPROTO_TCP, syscall.TCP_NODELAY
++	case optKeepIdle:
++		level, name = syscall.IPPROTO_TCP, syscall.TCP_KEEPIDLE
++	case optKeepIntvl:
++		level, name = syscall.IPPROTO_TCP, syscall.TCP_KEEPINTVL
++	case optKeepCnt:
++		level, name = syscall.IPPROTO_TCP, syscall.TCP_KEEPCNT
++	default:
++		return syscall.ENOPROTOOPT
++	}
++	err := syscall.SetsockoptInt(fd.pfd.Sysfd, level, name, value)
++	runtime.KeepAlive(fd)
++	return wrapSyscallError("setsockopt", err)
++}
+diff -ruN a/src/net/tcpsockopt_stub.go b/src/net/tcpsockopt_stub.go
+--- a/src/net/tcpsockopt_stub.go	2026-11-21 19:38:59.902917286 +0000
++++ b/src/net/tcpsockopt_stub.go	2026-11-21 19:38:59.929606557 +0000
+@@ -12,17 +12,44 @@
+ )
+ 
+ func setNoDelay(fd *netFD, noDelay bool) error {
+-	return syscall.ENOPROTOOPT
++	if fd.fakeNetFD != nil {
++		return syscall.ENOPROTOOPT
++	}
++	return setOpt(fd, optNoDelay, boolint(noDelay))
+ }
+ 
+ func setKeepAliveIdle(fd *netFD, d time.Duration) error {
+-	return syscall.ENOPROTOOPT
++	if fd.fakeNetFD != nil {
++		return syscall.ENOPROTOOPT
++	}
++	if d == 0 {
++		d = defaultTCPKeepAliveIdle
++	} else if d < 0 {
++		return nil
++	}
++	return setOpt(fd, optKeepIdle, int(roundDurationUp(d, time.Second)))
+ }
+ 
+ func setKeepAliveInterval(fd *netFD, d time.Duration) error {
+-	return syscall.ENOPROTOOPT
++	if fd.fakeNetFD != nil {
++		return syscall.ENOPROTOOPT
++	}
++	if d == 0 {
++		d = defaultTCPKeepAliveInterval
++	} else if d < 0 {
++		return nil
++	}
++	return setOpt(fd, optKeepIntvl, int(roundDurationUp(d, time.Second)))
+ }
+ 
+ func setKeepAliveCount(fd *netFD, n int) error {
+-	return syscall.ENOPROTOOPT
++	if fd.fakeNetFD != nil {
++		return syscall.ENOPROTOOPT
++	}
++	if n == 0 {
++		n = defaultTCPKeepAliveCount
++	} else if n < 0 {
++		return nil
++	}
++	return setOpt(fd, optKeepCnt, n)
+ }
+diff -ruN a/src/syscall/net_collabo_wasip1.go b/src/syscall/net_collabo_wasip1.go
+--- a/src/syscall/net_collabo_wasip1.go	1970-01-01 00:00:00.000000000 +0000
++++ b/src/syscall/net_collabo_wasip1.go	2026-11-21 19:38:59.956615456 +0000
+@@ -0,0 +1,202 @@
++// Copyright 2026 The collaboCore authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build wasip1
++
++// Sockets for a WASI preview 1 program that runs on a runtime with the
++// "collabo" host module (collaboCore's c-sql add-on translates the program to C
++// and runs it on Linux). WASI preview 1 itself can only accept on a socket the
++// runtime opened. The runtime passes these calls to the Linux system calls of
++// the same names: addresses are Linux's struct sockaddr bytes, and options are
++// numbered as below, which it maps to Linux's.
++
++package syscall
++
++import "unsafe"
++
++// Option levels and names, beyond IPV6_V6ONLY and SO_ERROR (net_fake.go).
++const (
++	SOL_SOCKET    = 0xffff
++	SO_REUSEADDR  = 3
++	SO_KEEPALIVE  = 4
++	SO_BROADCAST  = 5
++	SO_RCVBUF     = 6
++	SO_SNDBUF     = 7
++	TCP_NODELAY   = 8
++	TCP_KEEPIDLE  = 9
++	TCP_KEEPINTVL = 10
++	TCP_KEEPCNT   = 11
++	SO_LINGER     = 12
++)
++
++// Linux's address families, in struct sockaddr.
++const (
++	linuxAF_UNIX  = 1
++	linuxAF_INET  = 2
++	linuxAF_INET6 = 10
++)
++
++//go:wasmimport collabo sock_open
++//go:noescape
++func sock_open(family, sotype, proto int32, fd *int32) Errno
++
++//go:wasmimport collabo sock_bind
++//go:noescape
++func sock_bind(fd int32, addr unsafe.Pointer, addrlen int32) Errno
++
++//go:wasmimport collabo sock_connect
++//go:noescape
++func sock_connect(fd int32, addr unsafe.Pointer, addrlen int32) Errno
++
++//go:wasmimport collabo sock_listen
++func sock_listen(fd int32, backlog int32) Errno
++
++//go:wasmimport collabo sock_getopt
++//go:noescape
++func sock_getopt(fd, level, name int32, value *int32) Errno
++
++//go:wasmimport collabo sock_setopt
++func sock_setopt(fd, level, name, value int32) Errno
++
++// sock_name writes the local (peer 0) or remote (peer 1) address of fd to buf,
++// and its length to n.
++//
++//go:wasmimport collabo sock_name
++//go:noescape
++func sock_name(fd, peer int32, buf unsafe.Pointer, buflen int32, n *int32) Errno
++
++// Socket opens a socket, non-blocking and closed on exec.
++func Socket(domain, sotype, proto int) (fd int, err error) {
++	var s int32
++	if errno := sock_open(int32(domain), int32(sotype), int32(proto), &s); errno != 0 {
++		return -1, errnoErr(errno)
++	}
++	return int(s), nil
++}
++
++// rawSockaddr is large enough for any struct sockaddr this file writes.
++type rawSockaddr [112]byte
++
++func sockaddrBytes(sa Sockaddr, raw *rawSockaddr) (int32, error) {
++	switch sa := sa.(type) {
++	case *SockaddrInet4:
++		if sa.Port < 0 || sa.Port > 0xFFFF {
++			return 0, EINVAL
++		}
++		*raw = rawSockaddr{}
++		raw[0], raw[1] = linuxAF_INET, 0
++		raw[2], raw[3] = byte(sa.Port>>8), byte(sa.Port)
++		copy(raw[4:8], sa.Addr[:])
++		return 16, nil
++	case *SockaddrInet6:
++		if sa.Port < 0 || sa.Port > 0xFFFF {
++			return 0, EINVAL
++		}
++		*raw = rawSockaddr{}
++		raw[0], raw[1] = linuxAF_INET6, 0
++		raw[2], raw[3] = byte(sa.Port>>8), byte(sa.Port)
++		copy(raw[8:24], sa.Addr[:])
++		raw[24], raw[25], raw[26], raw[27] = byte(sa.ZoneId), byte(sa.ZoneId>>8), byte(sa.ZoneId>>16), byte(sa.ZoneId>>24)
++		return 28, nil
++	case *SockaddrUnix:
++		name := sa.Name
++		if len(name) >= 108 {
++			return 0, EINVAL
++		}
++		*raw = rawSockaddr{}
++		raw[0], raw[1] = linuxAF_UNIX, 0
++		copy(raw[2:], name)
++		n := int32(2 + len(name))
++		if len(name) > 0 && name[0] == '@' {
++			// an abstract socket: a leading NUL, and no NUL at the end
++			raw[2] = 0
++		} else if len(name) > 0 {
++			n++
++		}
++		return n, nil
++	}
++	return 0, EAFNOSUPPORT
++}
++
++func parseSockaddr(raw *rawSockaddr, n int32) (Sockaddr, error) {
++	if n < 2 {
++		return nil, EAFNOSUPPORT
++	}
++	family := int(raw[0]) | int(raw[1])<<8
++	switch family {
++	case linuxAF_INET:
++		sa := &SockaddrInet4{Port: int(raw[2])<<8 | int(raw[3])}
++		copy(sa.Addr[:], raw[4:8])
++		return sa, nil
++	case linuxAF_INET6:
++		sa := &SockaddrInet6{Port: int(raw[2])<<8 | int(raw[3])}
++		copy(sa.Addr[:], raw[8:24])
++		sa.ZoneId = uint32(raw[24]) | uint32(raw[25])<<8 | uint32(raw[26])<<16 | uint32(raw[27])<<24
++		return sa, nil
++	case linuxAF_UNIX:
++		path := raw[2:n]
++		if len(path) > 0 && path[0] == 0 {
++			// abstract
++			b := append([]byte{'@'}, path[1:]...)
++			return &SockaddrUnix{Name: string(b)}, nil
++		}
++		for i, c := range path {
++			if c == 0 {
++				path = path[:i]
++				break
++			}
++		}
++		return &SockaddrUnix{Name: string(path)}, nil
++	}
++	return nil, EAFNOSUPPORT
++}
++
++func Bind(fd int, sa Sockaddr) error {
++	var raw rawSockaddr
++	n, err := sockaddrBytes(sa, &raw)
++	if err != nil {
++		return err
++	}
++	return errnoErr(sock_bind(int32(fd), unsafe.Pointer(&raw), n))
++}
++
++func Connect(fd int, sa Sockaddr) error {
++	var raw rawSockaddr
++	n, err := sockaddrBytes(sa, &raw)
++	if err != nil {
++		return err
++	}
++	return errnoErr(sock_connect(int32(fd), unsafe.Pointer(&raw), n))
++}
++
++func Listen(fd int, backlog int) error {
++	return errnoErr(sock_listen(int32(fd), int32(backlog)))
++}
++
++func GetsockoptInt(fd, level, opt int) (value int, err error) {
++	var v int32
++	if errno := sock_getopt(int32(fd), int32(level), int32(opt), &v); errno != 0 {
++		return 0, errnoErr(errno)
++	}
++	return int(v), nil
++}
++
++func SetsockoptInt(fd, level, opt int, value int) error {
++	return errnoErr(sock_setopt(int32(fd), int32(level), int32(opt), int32(value)))
++}
++
++func getname(fd int, peer int32) (Sockaddr, error) {
++	var raw rawSockaddr
++	var n int32
++	if errno := sock_name(int32(fd), peer, unsafe.Pointer(&raw), int32(len(raw)), &n); errno != 0 {
++		return nil, errnoErr(errno)
++	}
++	return parseSockaddr(&raw, n)
++}
++
++// Getsockname returns the local address of a socket.
++func Getsockname(fd int) (Sockaddr, error) { return getname(fd, 0) }
++
++// Getpeername returns the address of the peer of a socket.
++func Getpeername(fd int) (Sockaddr, error) { return getname(fd, 1) }
+diff -ruN a/src/syscall/net_wasip1.go b/src/syscall/net_wasip1.go
+--- a/src/syscall/net_wasip1.go	2026-11-21 19:38:59.935287260 +0000
++++ b/src/syscall/net_wasip1.go	2026-11-21 19:38:59.941426982 +0000
+@@ -22,30 +22,19 @@
+ //go:noescape
+ func sock_shutdown(fd int32, flags sdflags) Errno
+ 
+-func Socket(proto, sotype, unused int) (fd int, err error) {
+-	return 0, ENOSYS
+-}
+-
+-func Bind(fd int, sa Sockaddr) error {
+-	return ENOSYS
+-}
+-
+ func StopIO(fd int) error {
+ 	return ENOSYS
+ }
+ 
+-func Listen(fd int, backlog int) error {
+-	return ENOSYS
+-}
+-
+ func Accept(fd int) (int, Sockaddr, error) {
+ 	var newfd int32
+ 	errno := sock_accept(int32(fd), 0, &newfd)
+-	return int(newfd), nil, errnoErr(errno)
+-}
+-
+-func Connect(fd int, sa Sockaddr) error {
+-	return ENOSYS
++	if errno != 0 {
++		return 0, nil, errnoErr(errno)
++	}
++	// The peer's address, when the runtime has sockets (net_collabo_wasip1.go).
++	sa, _ := Getpeername(int(newfd))
++	return int(newfd), sa, nil
+ }
+ 
+ func Recvfrom(fd int, p []byte, flags int) (n int, from Sockaddr, err error) {
+@@ -64,14 +53,6 @@
+ 	return 0, ENOSYS
+ }
+ 
+-func GetsockoptInt(fd, level, opt int) (value int, err error) {
+-	return 0, ENOSYS
+-}
+-
+-func SetsockoptInt(fd, level, opt int, value int) error {
+-	return ENOSYS
+-}
+-
+ func SetReadDeadline(fd int, t int64) error {
+ 	return ENOSYS
+ }

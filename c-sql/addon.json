@@ -1,0 +1,4 @@
+{
+  "name": "c-sql",
+  "description": "c-sql and usql: SQL databases on the command line for agents — usql (PostgreSQL, MySQL/MariaDB, SQL Server, Oracle, SQLite, ClickHouse, Cassandra, Snowflake, BigQuery, Trino and about fifty more) built for the guest, and c-sql, which keeps usql's sessions connected between commands: open a session once, then run statements and meta commands (\\dt, \\d) a line at a time, results as tables, CSV, TSV or JSON"
+}

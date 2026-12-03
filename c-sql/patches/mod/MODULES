@@ -1,0 +1,5 @@
+# DIR MODULE VERSION: the modules build.sh copies from the module cache into build/mods/DIR,
+# patches with patches/mod/DIR/*.patch, and puts in usql's go.mod as replacements.
+consolesize-go github.com/nathan-fiscaletti/consolesize-go v0.0.0-20260406063853-3bac975de715
+pebble         github.com/cockroachdb/pebble/v2            v2.1.7
+oracle         github.com/xo/oracle                        v0.4.1

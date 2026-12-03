@@ -1,0 +1,61 @@
+w2c2_base.h: with W2C2_EXTERNAL_MEMORY the embedder allocates, grows and frees the
+memories (c-sql keeps the Go program's memory in one reservation, so it never moves).
+
+--- a/w2c2/w2c2_base.h
++++ b/w2c2/w2c2_base.h
+@@ -884,6 +884,12 @@
+ #define WASM_PAGE_SIZE 65536
+ #define WASM_MAX_PAGES 65536
+ 
++#ifdef W2C2_EXTERNAL_MEMORY
++/* The embedder allocates and grows the memories (and frees them). */
++wasmMemory* wasmMemoryAllocate(const U32 initialPages, const U32 maxPages, const bool shared);
++void wasmMemoryFree(wasmMemory* memory);
++U32 wasmMemoryGrow(wasmMemory* memory, const U32 delta);
++#else
+ static
+ W2C2_INLINE
+ wasmMemory*
+@@ -924,6 +930,8 @@
+     return memory;
+ }
+ 
++#endif
++
+ #ifdef WASM_MUTEX_TYPE
+ #define WASM_MEMORY_ALLOCATE_SHARED(initialPages, maxPages) \
+     wasmMemoryAllocate(initialPages, maxPages, true)
+@@ -932,6 +940,7 @@
+     (_Pragma ("GCC error \"Shared memory not supported. Please define a threads implementation to use (WASM_THREADS_*)\"") NULL)
+ #endif
+ 
++#ifndef W2C2_EXTERNAL_MEMORY
+ static
+ W2C2_INLINE
+ void
+@@ -962,6 +971,8 @@
+     free(memory);
+ }
+ 
++#endif
++
+ static
+ W2C2_INLINE
+ U32
+@@ -983,6 +994,7 @@
+     return pages;
+ }
+ 
++#ifndef W2C2_EXTERNAL_MEMORY
+ static
+ W2C2_INLINE
+ U32
+@@ -1038,6 +1050,8 @@
+     return result;
+ }
+ 
++#endif
++
+ #if W2C2_RUNTIME_CHECKS
+ static
+ W2C2_INLINE

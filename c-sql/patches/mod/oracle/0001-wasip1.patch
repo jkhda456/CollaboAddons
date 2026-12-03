@@ -1,0 +1,28 @@
+go-ora for wasip1: no TCP out-of-band data in WASI (syscall.Sendmsg, MSG_OOB), so a break goes
+in band, as on Windows (net_wasip1.go; a file named *_windows.go is Windows-only whatever its
+build line says).
+
+--- a/internal/tns/net_others.go
++++ b/internal/tns/net_others.go
+@@ -1,4 +1,4 @@
+-//go:build !windows
++//go:build !windows && !wasip1
+ 
+ package tns
+ 
+--- /dev/null
++++ b/internal/tns/net_wasip1.go
+@@ -0,0 +1,13 @@
++//go:build wasip1
++
++// WASI preview 1 cannot send TCP out-of-band data: the break goes in band, as on Windows.
++
++package tns
++
++import (
++	"net"
++)
++
++func sendOOB(conn net.Conn) (done bool, err error) {
++	return
++}

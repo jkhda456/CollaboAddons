@@ -1,0 +1,33 @@
+pgx: a statement whose context ends (a timeout, c-sql cancel, Ctrl-C) is cancelled on the server
+with a cancel request, as psql does, instead of the connection being closed: the session keeps
+its settings (search_path, SET, temporary tables). The connection is closed only when the server
+has not stopped the statement 10 seconds later.
+
+--- a/drivers/pgx/pgx.go
++++ b/drivers/pgx/pgx.go
+@@ -18,9 +18,11 @@
+ 	"io"
+ 	"strconv"
+ 	"strings"
++	"time"
+ 
+ 	"github.com/jackc/pgx/v5"
+ 	"github.com/jackc/pgx/v5/pgconn"
++	"github.com/jackc/pgx/v5/pgconn/ctxwatch"
+ 	"github.com/jackc/pgx/v5/stdlib" // DRIVER
+ 	"github.com/xo/dburl"
+ 	"github.com/xo/usql/drivers"
+@@ -58,6 +60,13 @@
+ 					}
+ 					fmt.Fprintln(stdout(), fmt.Sprintf(text.NotificationReceived, notification.Channel, payload, notification.PID))
+ 				}
++				// a statement whose context ends is cancelled on the server, as
++				// psql's Ctrl-C does, and the connection stays with its
++				// settings; it is closed only when the server does not stop
++				// the statement in 10 seconds
++				config.BuildContextWatcherHandler = func(c *pgconn.PgConn) ctxwatch.Handler {
++					return &pgconn.CancelRequestContextWatcherHandler{Conn: c, DeadlineDelay: 10 * time.Second}
++				}
+ 				// NOTE: as opposed to the github.com/lib/pq driver, this
+ 				// NOTE: driver has a "prefer" mode that is enabled by default.
+ 				// NOTE: as such there is no logic here to try to reconnect as

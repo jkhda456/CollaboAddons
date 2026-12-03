@@ -1,0 +1,90 @@
+pebble (chai's storage) for wasip1: rawalloc knows wasm (64-bit pointers in Go), vfs gets
+default_wasip1.go (no O_CLOEXEC, fadvise, statfs or device numbers in WASI preview 1), and
+file_lock_generic.go names its receiver defaultFS (defFS was never defined: no platform built
+it before). The lock there is still "not implemented": one process uses a database.
+
+--- a/internal/rawalloc/rawalloc_64bit.go
++++ b/internal/rawalloc/rawalloc_64bit.go
+@@ -12,7 +12,7 @@
+ // implied. See the License for the specific language governing
+ // permissions and limitations under the License.
+ 
+-//go:build amd64 || arm64 || arm64be || ppc64 || ppc64le || mips64 || mips64le || s390x || sparc64 || riscv64 || loong64
++//go:build amd64 || arm64 || wasm || arm64be || ppc64 || ppc64le || mips64 || mips64le || s390x || sparc64 || riscv64 || loong64
+ 
+ package rawalloc
+ 
+--- /dev/null
++++ b/vfs/default_wasip1.go
+@@ -0,0 +1,60 @@
++// Copyright 2026 The collaboCore authors. Use of this source code is governed
++// by a BSD-style license that can be found in the LICENSE file.
++
++//go:build wasip1
++
++package vfs
++
++import (
++	"errors"
++	"io/fs"
++	"os"
++	"syscall"
++)
++
++// WASI preview 1 has no O_CLOEXEC, no fadvise, no statfs and no device numbers.
++
++func wrapOSFileImpl(osFile *os.File) File {
++	return &wasiFile{File: osFile, fd: osFile.Fd()}
++}
++
++func (defaultFS) OpenDir(name string) (File, error) {
++	f, err := os.Open(name)
++	if err != nil {
++		return nil, err
++	}
++	return &wasiFile{f, InvalidFd}, nil
++}
++
++var _ File = (*wasiFile)(nil)
++
++type wasiFile struct {
++	*os.File
++	fd uintptr
++}
++
++func (f *wasiFile) Stat() (FileInfo, error)                 { return maybeWrapFileInfo(f.File.Stat()) }
++func (*wasiFile) Prefetch(offset int64, length int64) error { return nil }
++func (*wasiFile) Preallocate(offset, length int64) error    { return nil }
++func (f *wasiFile) SyncData() error                         { return f.Sync() }
++func (f *wasiFile) SyncTo(int64) (fullSync bool, err error) {
++	if err = f.Sync(); err != nil {
++		return false, err
++	}
++	return true, nil
++}
++
++func deviceIDFromFileInfo(finfo fs.FileInfo) DeviceID {
++	if st, ok := finfo.Sys().(*syscall.Stat_t); ok {
++		return DeviceID{major: uint32(st.Dev >> 32), minor: uint32(st.Dev)}
++	}
++	return DeviceID{}
++}
++
++var errNotEmpty = syscall.ENOTEMPTY
++
++func IsNoSpaceError(err error) bool { return errors.Is(err, syscall.ENOSPC) }
++
++func (defaultFS) GetDiskUsage(path string) (DiskUsage, error) {
++	return DiskUsage{}, errors.New("pebble: disk usage is not available on wasip1")
++}
+--- a/vfs/file_lock_generic.go
++++ b/vfs/file_lock_generic.go
+@@ -13,7 +13,7 @@
+ 	"github.com/cockroachdb/errors"
+ )
+ 
+-func (defFS) Lock(name string) (io.Closer, error) {
++func (defaultFS) Lock(name string) (io.Closer, error) {
+ 	return nil, errors.Errorf("pebble: file locking is not implemented on %s/%s",
+ 		errors.Safe(runtime.GOOS), errors.Safe(runtime.GOARCH))
+ }
