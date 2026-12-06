@@ -337,6 +337,7 @@ impl Odp {
                     text: segs.iter().filter(|s| s.start >= a && s.end() <= b).map(|s| s.display.as_deref().unwrap_or(&s.text)).collect(),
                     props: odf::text_style_summary(&self.pkg, Part::Content, "text", st.as_deref()),
                     start: a,
+                    index: 0,
                 })
                 .collect();
         }

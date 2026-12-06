@@ -227,7 +227,75 @@ impl AnyDoc {
         }
     }
 
+    /// The value of a theme color (`accent1`, `tx1`) in this document's theme, for formats that
+    /// write colors as values.
+    pub fn theme_color(&self, name: &str) -> Option<String> {
+        // Without a theme of their own Word and Excel use Office's.
+        let office = || {
+            let v = match name {
+                "tx1" | "dk1" => "000000",
+                "bg1" | "lt1" => "FFFFFF",
+                "tx2" | "dk2" => "44546A",
+                "bg2" | "lt2" => "E7E6E6",
+                "accent1" => "4472C4",
+                "accent2" => "ED7D31",
+                "accent3" => "A5A5A5",
+                "accent4" => "FFC000",
+                "accent5" => "5B9BD5",
+                "accent6" => "70AD47",
+                "hlink" => "0563C1",
+                "folHlink" => "954F72",
+                _ => return None,
+            };
+            Some(v.to_string())
+        };
+        let (pkg, part) = match self {
+            AnyDoc::Docx(d) => match d.rels.first_part("theme") {
+                Some(t) => (&d.pkg, t),
+                None => return office(),
+            },
+            AnyDoc::Xlsx(d) => match d.wb_rels.first_part("theme") {
+                Some(t) => (&d.pkg, t),
+                None => return office(),
+            },
+            AnyDoc::Pptx(d) => {
+                let master = d.pres_rels.first_part("slideMaster")?;
+                (&d.pkg, d.pkg.rels(&master).ok()?.first_part("theme")?)
+            }
+            _ => return None,
+        };
+        let doc = pkg.xml(&part).ok()?;
+        let scheme = doc.root.child(crate::xml::A, "themeElements")?.child(crate::xml::A, "clrScheme")?;
+        // Text and background colors as Word and Excel map them.
+        let key = match name {
+            "tx1" => "dk1",
+            "tx2" => "dk2",
+            "bg1" => "lt1",
+            "bg2" => "lt2",
+            n => n,
+        };
+        let c = scheme.elements().find(|e| e.local() == key)?;
+        let hex = c.elements().find_map(|x| match x.local() {
+            "srgbClr" => x.attr_ns(crate::xml::NONE, "val").map(|v| v.to_ascii_uppercase()),
+            "sysClr" => x.attr_ns(crate::xml::NONE, "lastClr").map(|v| v.to_ascii_uppercase()),
+            _ => None,
+        });
+        hex
+    }
+
+    /// Props with theme colors made values, unless the format keeps them as theme colors.
+    fn theme_props(&self, props: &Props) -> Result<Option<Props>> {
+        if !props.has_theme_colors() || matches!(self, AnyDoc::Pptx(_)) {
+            return Ok(None);
+        }
+        let mut p = props.clone();
+        p.resolve_theme(&|n| self.theme_color(n))?;
+        Ok(Some(p))
+    }
+
     pub fn style(&mut self, addr: &str, props: &Props, matching: Option<(&Finder, Option<usize>)>) -> Result<Vec<String>> {
+        let resolved = self.theme_props(props)?;
+        let props = resolved.as_ref().unwrap_or(props);
         match self {
             AnyDoc::Docx(d) => d.style(addr, props, matching),
             AnyDoc::Xlsx(d) => d.style(addr, props, matching),
@@ -249,6 +317,11 @@ impl AnyDoc {
     }
 
     pub fn insert(&mut self, addr: &str, after: bool, text: &str, props: Option<&Props>, count: usize) -> Result<Vec<String>> {
+        let resolved = match props {
+            Some(p) => self.theme_props(p)?,
+            None => None,
+        };
+        let props = resolved.as_ref().or(props);
         match self {
             AnyDoc::Docx(d) => d.insert(addr, after, text, props),
             AnyDoc::Xlsx(d) => d.insert(addr, after, text, count),

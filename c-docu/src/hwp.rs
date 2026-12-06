@@ -723,7 +723,7 @@ impl Hwp {
             if b <= a {
                 continue;
             }
-            out.push(RunInfo { text: shown(&chars[a..b].iter().collect::<String>()).0, props: self.char_props(cs.char_shape_id as usize), start: a });
+            out.push(RunInfo { text: shown(&chars[a..b].iter().collect::<String>()).0, props: self.char_props(cs.char_shape_id as usize), start: a, index: 0 });
         }
         out
     }

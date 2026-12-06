@@ -20,10 +20,10 @@ def main():
         print(f"missing {HOST} (cargo build --target-dir build/host)", file=sys.stderr)
         return 1
     w = workdir("docu-guest-")
-    st, out = guest(w, "docu version; ls /usr/bin/collabo-docu /usr/share/doc/docu/AGENTS.md "
+    st, out = guest(w, "docu version; c-docu version; ls /usr/bin/collabo-docu /usr/bin/c-docu /usr/share/doc/docu/AGENTS.md "
                        "/etc/codex/skills/office-docs/SKILL.md /root/.agent/skills/office-docs/SKILL.md "
                        "/root/.claude/skills/office-docs/SKILL.md; ls /usr/share/docu/fonts | wc -l")
-    check("installed", st == 0 and out.startswith("docu ") and "No such file" not in out, out)
+    check("installed (docu, c-docu, collabo-docu)", st == 0 and out.startswith("docu ") and out.count("(c-docu, collabo-docu)") == 2 and "No such file" not in out, out)
 
     g, h = os.path.join(w, "g"), os.path.join(w, "h")
     # One set of fixtures for both (they carry the time they were made).

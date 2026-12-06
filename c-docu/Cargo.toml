@@ -13,7 +13,7 @@ path = "src/main.rs"
 [features]
 default = ["render"]
 # PDF, PNG and SVG output, laid out by the Typst library.
-render = ["dep:typst", "dep:typst-layout", "dep:typst-pdf", "dep:typst-render", "dep:typst-svg", "dep:image", "dep:ttf-parser", "dep:resvg"]
+render = ["dep:typst", "dep:typst-layout", "dep:typst-pdf", "dep:typst-render", "dep:typst-svg", "dep:image", "dep:ttf-parser", "dep:resvg", "dep:taffy"]
 
 [dependencies]
 encoding_rs = "0.8"
@@ -29,6 +29,8 @@ ttf-parser = { version = "0.25", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"], optional = true }
 # Hangul documents (.hwp, .hwpx): rhwp, the HWP/HWPX engine (parsing, editing, saving, layout).
 rhwp = { version = "=0.9.1", default-features = false }
+# HTML and CSS laid out (docu insert --html): block, flexbox, grid and absolute positioning.
+taffy = { version = "0.16", default-features = false, features = ["std", "flexbox", "grid", "block_layout", "float_layout", "calc", "content_size"], optional = true }
 resvg = { version = "0.47", default-features = false, features = ["text", "raster-images"], optional = true }
 
 [profile.release]

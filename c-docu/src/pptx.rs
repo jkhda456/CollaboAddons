@@ -109,7 +109,7 @@ impl Pptx {
         shape.position(P, "txBody")
     }
 
-    fn layout_name(&self, i: usize) -> Option<String> {
+    pub(crate) fn layout_name(&self, i: usize) -> Option<String> {
         let l = self.slides[i].layout.as_ref()?;
         let d = self.pkg.xml(l).ok()?;
         d.root.child(P, "cSld").and_then(|c| c.own("name").or_else(|| c.attr_ns(NONE, "name"))).map(str::to_string)
@@ -255,7 +255,7 @@ impl Pptx {
     }
 
     /// Every text body of a slide (shapes, table cells, group members), with its address.
-    fn bodies(&self, si: usize, notes: bool) -> Vec<(String, Vec<usize>)> {
+    pub fn bodies(&self, si: usize, notes: bool) -> Vec<(String, Vec<usize>)> {
         let mut out = Vec::new();
         if notes {
             if let Some(b) = self.notes_body(si) {
@@ -957,17 +957,159 @@ impl Pptx {
     pub fn delete_slide(&mut self, si: usize) -> Result<()> {
         let s = self.slides.remove(si);
         self.pres_rels.remove(&s.rid);
+        let mut num_id = None;
         if let Some(lst) = self.pres.root.child_mut(P, "sldIdLst") {
+            num_id = lst.children_named(P, "sldId").find(|e| e.attr_ns(R, "id") == Some(s.rid.as_str())).and_then(|e| e.attr_ns(NONE, "id")).map(str::to_string);
             lst.children.retain(|n| n.as_element().map(|e| e.attr_ns(R, "id") != Some(s.rid.as_str())).unwrap_or(true));
+        }
+        // Sections (p14:sectionLst) name slides by id, custom shows by relationship: drop it there.
+        if let Some(id) = &num_id {
+            self.pres.root.walk_mut(&mut |e: &mut Element| {
+                if e.local() == "sldIdLst" && e.ns() != P {
+                    e.children.retain(|n| n.as_element().map(|c| !(c.local() == "sldId" && c.attr_ns(NONE, "id") == Some(id.as_str()))).unwrap_or(true));
+                }
+                if e.local() == "sldLst" {
+                    e.children.retain(|n| n.as_element().map(|c| c.attr_ns(R, "id") != Some(s.rid.as_str())).unwrap_or(true));
+                }
+            });
         }
         self.pkg.remove_part(&s.part);
         self.removed.push(s.part.clone());
+        // What the slide (and its notes) used that nothing else does: its pictures, charts,
+        // media — so a deck cut down from a bigger one does not carry the rest.
+        let mut gone: Vec<String> = s.rels.list.iter().filter(|r| !r.external && !matches!(r.kind(), "slideLayout" | "notesSlide" | "slide")).map(|r| opc::resolve(&s.part, &r.target)).collect();
         if let Some((np, _)) = &s.notes {
+            if let Ok(nr) = self.pkg.rels(np) {
+                gone.extend(nr.list.iter().filter(|r| !r.external && !matches!(r.kind(), "notesMaster" | "slide")).map(|r| opc::resolve(np, &r.target)));
+            }
             self.pkg.remove_part(np);
             self.removed.push(np.clone());
         }
-        // Custom shows and sections name slides by id: drop the id from them.
+        self.prune(gone);
         Ok(())
+    }
+
+    /// Removes the parts named that nothing refers to any more, and what only they referred to
+    /// (the slides' relationships as they are in memory).
+    /// Drops slide `si`'s relationships to pictures, links and charts its XML no longer names
+    /// (after shapes were deleted), and the parts nothing else uses.
+    pub fn tidy_slide_rels(&mut self, si: usize) {
+        let mut used = std::collections::HashSet::new();
+        for e in self.slides[si].doc.root.descendants() {
+            for a in e.attrs() {
+                if a.ns == R {
+                    used.insert(a.value.clone());
+                }
+            }
+        }
+        let source = self.slides[si].part.clone();
+        let mut gone = Vec::new();
+        let ids: Vec<(String, String, String, bool)> = self.slides[si].rels.list.iter().map(|r| (r.id.clone(), r.rtype.clone(), r.target.clone(), r.external)).collect();
+        for (id, rtype, target, external) in ids {
+            let kind = rtype.rsplit('/').next().unwrap_or("");
+            if matches!(kind, "image" | "hyperlink" | "chart" | "media" | "video" | "audio") && !used.contains(&id) {
+                self.slides[si].rels.remove(&id);
+                if !external {
+                    gone.push(opc::resolve(&source, &target));
+                }
+            }
+        }
+        self.prune(gone);
+    }
+
+    fn prune(&mut self, candidates: Vec<String>) {
+        let rels: Vec<Rels> = self.slides.iter().map(|s| s.rels.clone()).chain([self.pres_rels.clone()]).collect();
+        let names: Vec<String> = self.slides.iter().map(|s| s.part.clone()).chain([self.pres_part.clone()]).collect();
+        let in_memory: Vec<(&str, &Rels)> = names.iter().map(|n| n.as_str()).zip(rels.iter()).collect();
+        let gone = self.pkg.prune(candidates, &in_memory);
+        self.removed.extend(gone);
+    }
+
+    /// Keeps the slides `order` names (0-based, in that order; a slide named twice is copied),
+    /// deleting the others: a deck made from another deck's slides.
+    pub fn keep_slides(&mut self, order: &[usize]) -> Result<()> {
+        let n = self.slides.len();
+        let orig: Vec<String> = self.slides.iter().map(|s| s.part.clone()).collect();
+        let mut want: Vec<String> = Vec::new();
+        for &i in order {
+            if i >= n {
+                return Err(err(format!("slide {}: the presentation has {n} slides", i + 1)));
+            }
+            if want.contains(&orig[i]) {
+                let cur = self.slides.iter().position(|s| s.part == orig[i]).unwrap();
+                let k = self.duplicate_slide(cur)?;
+                want.push(self.slides[k].part.clone());
+            } else {
+                want.push(orig[i].clone());
+            }
+        }
+        for k in (0..self.slides.len()).rev() {
+            if !want.contains(&self.slides[k].part) {
+                self.delete_slide(k)?;
+            }
+        }
+        for (k, part) in want.iter().enumerate() {
+            let cur = self.slides.iter().position(|s| &s.part == part).unwrap();
+            if cur != k {
+                self.move_slide(cur, k)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts copies of shapes (from slide `from`, made standalone by the caller) on slide `dest`,
+    /// after its other shapes: new shape ids, and the pictures, links and charts they use
+    /// related from `dest` (a chart copied, so the two stay apart). Returns their addresses.
+    pub fn paste_shapes(&mut self, from: usize, els: Vec<Element>, dest: usize) -> Result<Vec<String>> {
+        let src_part = self.slides[from].part.clone();
+        let src_rels = self.slides[from].rels.clone();
+        let mut next = self.slides[dest].doc.root.descendants().iter().filter(|e| e.local() == "cNvPr").filter_map(|e| e.attr_ns(NONE, "id").and_then(|v| v.parse::<u32>().ok())).max().unwrap_or(1);
+        let before = Self::shapes(&self.slides[dest].doc).iter().filter(|s| !s.id.contains('.')).count();
+        let count = els.len();
+        for mut el in els {
+            el.walk_mut(&mut |e: &mut Element| {
+                if e.local() == "cNvPr" {
+                    next += 1;
+                    e.set_attr("id", NONE, &next.to_string());
+                }
+            });
+            if from != dest {
+                let mut refs: Vec<String> = Vec::new();
+                for e in el.descendants() {
+                    for a in e.attrs() {
+                        if a.ns == R && !refs.contains(&a.value) {
+                            refs.push(a.value.clone());
+                        }
+                    }
+                }
+                let mut map: Vec<(String, String)> = Vec::new();
+                for rid in refs {
+                    let Some(r) = src_rels.get(&rid).cloned() else { continue };
+                    let new = if r.external {
+                        self.slides[dest].rels.add(&r.rtype, &r.target, true)
+                    } else {
+                        let tp = opc::resolve(&src_part, &r.target);
+                        let tp = if r.kind() == "chart" { self.copy_part_tree(&tp, "chart{}.xml")? } else { tp };
+                        self.slides[dest].rels.add_part(&r.rtype, &tp)
+                    };
+                    map.push((rid, new));
+                }
+                el.walk_mut(&mut |e: &mut Element| {
+                    let names: Vec<(String, String)> = e.attrs().iter().filter(|a| a.ns == R).map(|a| (a.name.clone(), a.value.clone())).collect();
+                    for (name, v) in names {
+                        if let Some((_, new)) = map.iter().find(|(o, _)| *o == v) {
+                            e.set_attr(&name, R, new);
+                        }
+                    }
+                });
+            }
+            let doc = &mut self.slides[dest].doc;
+            let tree = Self::sp_tree_path(doc).ok_or_else(|| err("the slide has no shape tree"))?;
+            let tree_el = at_mut(&mut doc.root, &tree);
+            let at_i = tree_el.position(P, "extLst").unwrap_or(tree_el.children.len());
+            tree_el.children.insert(at_i, Node::Element(el));
+        }
+        Ok((before + 1..=before + count).map(|k| format!("s{}.sh{k}", dest + 1)).collect())
     }
 
     pub fn move_slide(&mut self, from: usize, to: usize) -> Result<()> {
@@ -1002,6 +1144,12 @@ impl Pptx {
         } else {
             root.remove_attr(NONE, "show");
         }
+    }
+
+    /// Whether a shape can be copied to another slide (SmartArt, OLE objects and ink keep parts
+    /// of their own that a copy would share).
+    pub fn copyable(kind: &str) -> bool {
+        !matches!(kind, "diagram" | "object" | "ink")
     }
 
     /// A text box on a slide.
@@ -1195,7 +1343,8 @@ pub fn set_body_text(body: &mut Element, text_in: &str) {
     }
 }
 
-/// A paragraph with the properties of `template` (its pPr, first run's rPr, end mark).
+/// A paragraph with the properties of `template` (its pPr, the rPr of the run holding most of
+/// its text — a caption's text, not its leading mark — and its end mark).
 fn paragraph_like(template: &Element, line: &str) -> Element {
     let mut p = template.sibling("p");
     if let Some(ppr) = template.child(A, "pPr") {
@@ -1203,7 +1352,14 @@ fn paragraph_like(template: &Element, line: &str) -> Element {
     }
     if !line.is_empty() {
         let mut r = Element::new(&template.qualify("r"), A);
-        let rpr = template.elements().find(|e| e.is(A, "r")).and_then(|r| r.child(A, "rPr")).cloned().or_else(|| {
+        let longest = template.elements().filter(|e| e.is(A, "r")).fold(None::<(&Element, usize)>, |best, r| {
+            let n = r.child(A, "t").map(|t| t.text().trim().chars().count()).unwrap_or(0);
+            match best {
+                Some((_, m)) if m >= n => best,
+                _ => Some((r, n)),
+            }
+        });
+        let rpr = longest.map(|(r, _)| r).and_then(|r| r.child(A, "rPr")).cloned().or_else(|| {
             template.child(A, "endParaRPr").map(|e| {
                 let mut n = Element::new(&template.qualify("rPr"), A);
                 for a in e.attrs() {
@@ -1319,16 +1475,8 @@ fn apply_shape(el: &mut Element, p: &Props, geom: Option<(i64, i64, i64, i64)>) 
             for x in ["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"] {
                 sp.remove_children(A, x);
             }
-            match f {
-                Color::Rgb(h) => {
-                    let e = dml::solid_fill(sp, h);
-                    put_in_order(sp, e, dml::SPPR_ORDER);
-                }
-                _ => {
-                    let e = Element::new(&sp.qualify("noFill"), A);
-                    put_in_order(sp, e, dml::SPPR_ORDER);
-                }
-            }
+            let e = dml::color_fill(sp, f);
+            put_in_order(sp, e, dml::SPPR_ORDER);
         }
         if p.line_color.is_some() || p.line_width.is_some() {
             let mut ln = sp.child(A, "ln").cloned().unwrap_or_else(|| Element::new(&sp.qualify("ln"), A));
@@ -1339,10 +1487,7 @@ fn apply_shape(el: &mut Element, p: &Props, geom: Option<(i64, i64, i64, i64)>) 
                 for x in ["noFill", "solidFill", "gradFill", "pattFill"] {
                     ln.remove_children(A, x);
                 }
-                let e = match c {
-                    Color::Rgb(h) => dml::solid_fill(&ln, h),
-                    _ => Element::new(&ln.qualify("noFill"), A),
-                };
+                let e = dml::color_fill(&ln, c);
                 ln.children.insert(0, Node::Element(e));
             }
             put_in_order(sp, ln, dml::SPPR_ORDER);
@@ -1392,10 +1537,7 @@ fn apply_cell(tc: &mut Element, p: &Props) -> Result<()> {
         for x in ["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"] {
             pr.remove_children(A, x);
         }
-        let e = match f {
-            Color::Rgb(h) => dml::solid_fill(pr, h),
-            _ => Element::new(&pr.qualify("noFill"), A),
-        };
+        let e = dml::color_fill(pr, f);
         put_in_order(pr, e, TCPR);
     }
     if let Some(v) = &p.valign {
@@ -1421,7 +1563,7 @@ fn apply_cell(tc: &mut Element, p: &Props) -> Result<()> {
                 ln.push(Element::new(&pr.qualify("noFill"), A));
             } else {
                 ln.set_attr("w", NONE, &dml::emu(b.width).to_string());
-                ln.push(dml::solid_fill(pr, b.color.as_ref().and_then(|c| c.hex()).unwrap_or("000000")));
+                ln.push(dml::color_fill(pr, b.color.as_ref().filter(|c| matches!(c, Color::Rgb(_) | Color::Scheme(_))).unwrap_or(&Color::Rgb("000000".into()))));
                 if b.style == "dashed" || b.style == "dotted" {
                     let mut d = Element::new(&pr.qualify("prstDash"), A);
                     d.set_attr("val", NONE, if b.style == "dashed" { "dash" } else { "sysDot" });
@@ -1461,7 +1603,7 @@ pub fn runs_info(p: &Element) -> Vec<RunInfo> {
         if run.is(A, "fld") {
             props.insert(0, format!("field={}", run.attr_ns(NONE, "type").unwrap_or("")));
         }
-        out.push(RunInfo { text: s.text.clone(), props, start: s.start });
+        out.push(RunInfo { text: s.text.clone(), props, start: s.start, index: 0 });
     }
     out
 }

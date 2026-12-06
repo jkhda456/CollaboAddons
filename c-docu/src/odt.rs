@@ -426,7 +426,7 @@ impl Odt {
                     .map(|(a, b, st)| {
                         let segs = odf::segments(el);
                         let text: String = segs.iter().filter(|s| s.start >= a && s.end() <= b).map(|s| s.display.as_deref().unwrap_or(&s.text)).collect();
-                        RunInfo { text, props: odf::text_style_summary(&self.pkg, p.part, "text", st.as_deref()), start: a }
+                        RunInfo { text, props: odf::text_style_summary(&self.pkg, p.part, "text", st.as_deref()), start: a, index: 0 }
                     })
                     .collect();
             }

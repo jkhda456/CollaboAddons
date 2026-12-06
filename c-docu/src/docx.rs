@@ -817,7 +817,7 @@ impl Docx {
 
     /// The list (numId) `list=bullet|number` puts paragraphs in: the first one whose top level
     /// is of that kind, or a new definition (and the numbering part, when there is none).
-    fn list_num_id(&mut self, kind: &str) -> Result<String> {
+    pub(crate) fn list_num_id(&mut self, kind: &str) -> Result<String> {
         let bullet = match kind {
             "bullet" | "bullets" | "ul" => true,
             "number" | "numbers" | "numbered" | "ol" | "decimal" => false,
@@ -879,7 +879,7 @@ impl Docx {
         Ok(num_id.to_string())
     }
 
-    fn link_rel(&mut self, story: usize, url: &str) -> String {
+    pub(crate) fn link_rel(&mut self, story: usize, url: &str) -> String {
         let part = self.parts[self.stories[story].part].name.clone();
         if part == self.parts[0].name {
             return self.rels.add("http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink", url, true);
@@ -1214,7 +1214,7 @@ impl Docx {
         Ok(format!("{}t{t}", self.story_prefix(story)))
     }
 
-    pub(crate) fn text_width_twips(&self) -> i64 {
+    pub fn text_width_twips(&self) -> i64 {
         let body = self.story_el(0);
         let sect = body.child(W, "sectPr");
         let w = sect.and_then(|s| s.child(W, "pgSz")).and_then(|p| p.own("w")).and_then(|v| v.parse::<i64>().ok()).unwrap_or(11906);
@@ -1222,6 +1222,51 @@ impl Docx {
         let l = m.and_then(|p| p.own("left")).and_then(|v| v.parse::<i64>().ok()).unwrap_or(1440);
         let r = m.and_then(|p| p.own("right")).and_then(|v| v.parse::<i64>().ok()).unwrap_or(1440);
         (w - l - r).max(1440)
+    }
+
+    /// Empties the document for a new one in its look (`docu new FILE --like THIS`): the body
+    /// keeps one empty paragraph and its last section (page setup, headers, footers); notes and
+    /// comments go, and the pictures, charts and links only the body used.
+    pub fn clear_body(&mut self) -> Result<()> {
+        let body_i = self.parts[0].doc.root.position(W, "body").ok_or_else(|| err("document.xml has no w:body"))?;
+        let body = self.parts[0].doc.root.children[body_i].as_element_mut().unwrap();
+        let sect = body.child(W, "sectPr").cloned();
+        body.children.clear();
+        body.push(Element::new(&body.qualify("p"), W));
+        if let Some(s) = sect {
+            body.push(s);
+        }
+        // Notes and comments: only the separators notes keep.
+        for (kind, el) in [("footnotes", "footnote"), ("endnotes", "endnote"), ("comments", "comment")] {
+            let Some(part) = self.rels.first_part(kind).and_then(|p| self.pkg.zip.real_name(&p)) else { continue };
+            let pi = self.part_index(&part)?;
+            self.parts[pi].doc.root.children.retain(|n| match n.as_element() {
+                Some(e) if e.is(W, el) => matches!(e.own("type"), Some("separator") | Some("continuationSeparator") | Some("continuationNotice")),
+                _ => true,
+            });
+        }
+        // The relationships nothing in the document part names any more.
+        let mut used: Vec<String> = Vec::new();
+        for e in self.parts[0].doc.root.descendants() {
+            for a in e.attrs() {
+                if a.ns == R {
+                    used.push(a.value.clone());
+                }
+            }
+        }
+        const CONTENT: &[&str] = &["image", "hyperlink", "chart", "oleObject", "package", "diagramData", "diagramLayout", "diagramQuickStyle", "diagramColors", "diagramDrawing", "video", "audio", "media", "control", "subDocument"];
+        let drop: Vec<(String, Option<String>)> = self.rels.list.iter().filter(|r| CONTENT.contains(&r.kind()) && !used.contains(&r.id)).map(|r| (r.id.clone(), self.rels.part(&r.id))).collect();
+        let mut candidates = Vec::new();
+        for (id, part) in drop {
+            self.rels.remove(&id);
+            candidates.extend(part);
+        }
+        let main = self.parts[0].name.clone();
+        let rels = self.rels.clone();
+        self.pkg.prune(candidates, &[(main.as_str(), &rels)]);
+        self.stories.clear();
+        self.load_stories()?;
+        Ok(())
     }
 
     pub fn save(&mut self) -> Result<Vec<u8>> {
@@ -1534,7 +1579,8 @@ pub fn apply_rpr(rpr: &mut Element, p: &Props, cstyle: Option<&str>) {
     }
     if let Some(h) = &p.highlight {
         match h {
-            Color::None | Color::Auto => {
+            // (Theme colors are values by now: AnyDoc resolves them.)
+            Color::None | Color::Auto | Color::Scheme(_) => {
                 rpr.remove_children(W, "highlight");
             }
             Color::Rgb(hex) => {
@@ -1889,7 +1935,7 @@ pub fn runs_info(p: &Element) -> Vec<RunInfo> {
         }
         last = Some(s.run.clone());
         let run = at(p, &s.run);
-        out.push(RunInfo { text: t, props: rpr_summary(run.child(W, "rPr")), start: s.start });
+        out.push(RunInfo { text: t, props: rpr_summary(run.child(W, "rPr")), start: s.start, index: 0 });
     }
     out
 }

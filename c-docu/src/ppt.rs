@@ -376,7 +376,7 @@ impl Ppt {
                     let n = para.chars().count();
                     let mut it = Item { addr: format!("{addr}.p{}", pi + 1), kind: "p".into(), text: to_display(para), depth: 2, ..Default::default() };
                     if with_runs {
-                        it.runs = runs.iter().filter(|r| r.start + r.text.chars().count() > pos && r.start < pos + n).map(|r| RunInfo { text: r.text.chars().skip(pos.saturating_sub(r.start)).take(n).collect(), props: r.props.clone(), start: r.start.saturating_sub(pos) }).collect();
+                        it.runs = runs.iter().filter(|r| r.start + r.text.chars().count() > pos && r.start < pos + n).map(|r| RunInfo { text: r.text.chars().skip(pos.saturating_sub(r.start)).take(n).collect(), props: r.props.clone(), start: r.start.saturating_sub(pos), index: 0 }).collect();
                     }
                     pos += n + 1;
                     if !it.text.is_empty() || with_runs {
@@ -535,7 +535,7 @@ impl Ppt {
             let n = n as usize;
             let text: String = t.iter().skip(pos).take(n).collect();
             if !text.is_empty() {
-                out.push(RunInfo { text: to_display(text.trim_end_matches('\r')), props: cf_summary(&ex), start: pos });
+                out.push(RunInfo { text: to_display(text.trim_end_matches('\r')), props: cf_summary(&ex), start: pos, index: 0 });
             }
             pos += n;
         }

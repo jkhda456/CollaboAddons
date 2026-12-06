@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# The c-docu add-on: `docu` (collabo-docu), office documents on the command line — read, edit in
+# The c-docu add-on: `docu` (c-docu, collabo-docu), office documents on the command line — read, edit in
 # place and in part, render — as a wasm32 Linux program (Rust, Cargo.toml and src/ here, the Typst
 # library for layout), packed as out/c-docu.cpio (an overlay):
 #
-#   /usr/bin/docu, /usr/bin/collabo-docu   the program
+#   /usr/bin/docu, /usr/bin/c-docu,        the program (one binary, three names)
+#   /usr/bin/collabo-docu
 #   /usr/share/docu/fonts                  fonts for rendering: metric-compatible stand-ins for
 #                                          Office's (Carlito, Caladea, Liberation), Nanum (Korean),
 #                                          Droid Sans Fallback (Chinese characters, kana), DejaVu
@@ -229,6 +230,7 @@ fi
 # ── cpio ─────────────────────────────────────────────────────────────────────────────────────
 if stage cpio "$OUT/$NAME.cpio" "$WASM" "$F/.stamp" "$A/addon.json" "$(newest "$A/share")"; then
   python3 "$U/mkinitramfs.py" --overlay -o "$OUT/$NAME.cpio" --file usr/bin/docu="$WASM" \
+    --link usr/bin/c-docu=docu \
     --link usr/bin/collabo-docu=docu \
     --tree usr/share/docu/fonts="$F" \
     --tree usr/share/doc/docu="$A/share/doc" \

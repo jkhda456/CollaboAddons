@@ -69,6 +69,63 @@ run chart charts.pptx s1.sh2 title "Sales and cost"
 run chart charts.pptx s1.sh2
 run render charts.pptx -o out-chart.png --ppi 48
 
+# Looks, and new content in a document's own style
+run look deck.pptx
+run look deck.pptx s4
+run find deck.pptx grew --look
+run look report.docx
+run look report.docx p1-5 --json
+run look book.xlsx
+run new out-like.pptx --like deck.pptx --slides 4,4,1
+run copy out-like.pptx s1.sh4.sh1 s1.sh5 s1.sh1 s3 x=1cm y=1cm
+run textbox out-like.pptx s3 "Callout" --like s1.sh4.sh1 x=2cm y=14cm
+run style out-like.pptx s3.sh1 --like s1.sh1
+run style out-like.pptx s2.sh1.p1 color=accent2
+run insert out-like.pptx s2.sh2.p1 "Added like the first" --like s2.sh2.p1
+run look out-like.pptx s3
+run render out-like.pptx -o out-like.png --ppi 32 --pages 3
+run insert report.docx p3 "Background" --like p3
+run new out-memo.docx --like report.docx "Memo"
+run read out-memo.docx
+run style book.xlsx 'Raw!A1:B1' --like 'Summary!A1'
+run look book.xlsx 'Raw!A1:B2'
+
+# HTML and CSS: pages laid out into slides, Word paragraphs and cells; documents written as HTML
+cat > page.html <<'HTML'
+<style>
+  body { padding: 120px 48px 32px; box-sizing: border-box; display: grid; grid-template-columns: 2fr 1fr; gap: 24px }
+  .card { background: var(--bg1); border-radius: 12px; padding: 16px 20px; box-shadow: 0 4px 12px rgba(0,0,0,.25); border-left: 6px solid var(--accent1) }
+  .card h2 { margin: 0 0 6px; font-size: 22px; color: var(--accent1) } .card p { margin: 0; line-height: 1.4 }
+  .side { display: flex; flex-direction: column; gap: 12px } .pill { align-self: flex-start; padding: 4px 12px; border-radius: 999px; background: color-mix(in srgb, var(--accent2) 25%, white) }
+  table { border-collapse: collapse } td { border: 1px solid var(--accent1); padding: 4px 8px }
+</style>
+<h1 data-ph="title">Made from <b>HTML</b></h1>
+<div class="card"><h2>Layout</h2><p>Grid and flexbox place the boxes; the text wraps as a browser wraps it.</p><ul><li>one</li><li>two</li></ul></div>
+<div class="side" data-group id="side"><span class="pill">theme colors</span><img src="pic.png" style="width: 80px"><table><tr><td>a</td><td>1</td></tr></table></div>
+HTML
+cat > frag.html <<'HTML'
+<h2>From HTML</h2><p>Text with <b>bold</b>, <i>italic</i> and <span style="color: var(--accent2)">a theme color</span>.</p>
+<ol><li>first</li><li>second</li></ol>
+<table style="border-collapse: collapse"><tr><th style="background: #DDEEFF">K</th><th>V</th></tr><tr><td colspan="2">merged</td></tr></table>
+HTML
+cat > cells.html <<'HTML'
+<table><tr><th style="background: #0E8FA3; color: white">Item</th><th>Amount</th></tr><tr><td>Rent</td><td data-numfmt="#,##0">1500</td></tr><tr><td colspan="2">=F3*2</td></tr></table>
+HTML
+run layout page.html 1280 720
+run new out-html.pptx --like deck.pptx --slides 4
+run insert out-html.pptx s1 --html page.html
+run read out-html.pptx s1
+run html out-html.pptx s1
+run html deck.pptx --css
+"$D" html deck.pptx s4 > out-s4.html
+run set out-html.pptx s1 --html out-s4.html
+run read out-html.pptx s1
+run render out-html.pptx -o out-html.png --ppi 32
+run insert report.docx p2 --html frag.html
+run html report.docx p1-8
+run insert book.xlsx 'Raw!E2' --html cells.html
+run html book.xlsx 'Raw!E2:F4'
+
 # The old formats
 run read report.doc
 run replace report.doc 2023 2025

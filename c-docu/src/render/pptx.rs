@@ -24,57 +24,68 @@ fn attr<'a>(e: &'a Element, a: &str) -> Option<&'a str> {
 }
 
 #[derive(Clone, Default, Debug)]
-struct DRun {
-    size: Option<f64>,
-    bold: Option<bool>,
-    italic: Option<bool>,
-    underline: Option<String>,
-    strike: Option<String>,
-    baseline: Option<f64>,
-    cap: Option<String>,
-    spc: Option<f64>,
-    color: Option<(String, f64)>,
-    latin: Option<String>,
-    ea: Option<String>,
-    highlight: Option<String>,
-    lang: Option<String>,
+pub(super) struct DRun {
+    pub(super) size: Option<f64>,
+    pub(super) bold: Option<bool>,
+    pub(super) italic: Option<bool>,
+    pub(super) underline: Option<String>,
+    pub(super) strike: Option<String>,
+    pub(super) baseline: Option<f64>,
+    pub(super) cap: Option<String>,
+    pub(super) spc: Option<f64>,
+    pub(super) color: Option<(String, f64)>,
+    /// The theme color `color` came from (`accent1`, `tx2`), when it is one unchanged.
+    pub(super) color_name: Option<String>,
+    pub(super) latin: Option<String>,
+    pub(super) ea: Option<String>,
+    pub(super) highlight: Option<String>,
+    pub(super) lang: Option<String>,
 }
 
 #[derive(Clone, Debug)]
-enum Spacing {
+pub(super) enum Spacing {
     Pct(f64),
     Pts(f64),
 }
 
 #[derive(Clone, Debug)]
-enum Bullet {
+pub(super) enum Bullet {
     None,
     Char(String),
     Auto(String, i64),
 }
 
 #[derive(Clone, Default, Debug)]
-struct DPara {
-    algn: Option<String>,
-    mar_l: Option<f64>,
-    indent: Option<f64>,
-    lnspc: Option<Spacing>,
-    spc_bef: Option<Spacing>,
-    spc_aft: Option<Spacing>,
-    bullet: Option<Bullet>,
-    bu_font: Option<String>,
-    bu_color: Option<(String, f64)>,
-    bu_size: Option<f64>,
-    run: DRun,
+pub(super) struct DPara {
+    pub(super) algn: Option<String>,
+    pub(super) mar_l: Option<f64>,
+    pub(super) indent: Option<f64>,
+    pub(super) lnspc: Option<Spacing>,
+    pub(super) spc_bef: Option<Spacing>,
+    pub(super) spc_aft: Option<Spacing>,
+    pub(super) bullet: Option<Bullet>,
+    pub(super) bu_font: Option<String>,
+    pub(super) bu_color: Option<(String, f64)>,
+    pub(super) bu_size: Option<f64>,
+    pub(super) run: DRun,
 }
 
-struct Ctx<'a> {
-    theme: &'a Theme,
-    map: &'a HashMap<String, String>,
+pub(super) struct Ctx<'a> {
+    pub(super) theme: &'a Theme,
+    pub(super) map: &'a HashMap<String, String>,
+}
+
+/// The theme color a fill names, when it names one without changing it (`accent1`).
+pub(super) fn scheme_name(fill: &Element) -> Option<String> {
+    let c = fill.elements().next()?;
+    if c.local() != "schemeClr" || c.elements().next().is_some() {
+        return None;
+    }
+    c.attr_ns(NONE, "val").filter(|v| *v != "phClr").map(str::to_string)
 }
 
 impl DRun {
-    fn apply(&mut self, r: &Element, c: &Ctx) {
+    pub(super) fn apply(&mut self, r: &Element, c: &Ctx) {
         if let Some(v) = attr(r, "sz").and_then(|v| v.parse::<f64>().ok()) {
             self.size = Some(v / 100.0);
         }
@@ -104,14 +115,21 @@ impl DRun {
         }
         for e in r.elements() {
             match e.local() {
-                "solidFill" => self.color = office::dml_color(e, c.theme, c.map, None),
+                "solidFill" => {
+                    self.color = office::dml_color(e, c.theme, c.map, None);
+                    self.color_name = scheme_name(e);
+                }
                 "gradFill" => {
                     // The first stop's color.
                     if let Some(gs) = e.child(A, "gsLst").and_then(|l| l.child(A, "gs")) {
                         self.color = office::dml_color(gs, c.theme, c.map, None);
+                        self.color_name = None;
                     }
                 }
-                "noFill" => self.color = Some(("FFFFFF".into(), 0.0)),
+                "noFill" => {
+                    self.color = Some(("FFFFFF".into(), 0.0));
+                    self.color_name = None;
+                }
                 "latin" => self.latin = attr(e, "typeface").map(str::to_string),
                 "ea" => self.ea = attr(e, "typeface").map(str::to_string),
                 "highlight" => self.highlight = office::dml_color(e, c.theme, c.map, None).map(|x| x.0),
@@ -132,7 +150,7 @@ fn spacing(e: &Element) -> Option<Spacing> {
 }
 
 impl DPara {
-    fn apply(&mut self, p: &Element, c: &Ctx) {
+    pub(super) fn apply(&mut self, p: &Element, c: &Ctx) {
         if let Some(v) = attr(p, "algn") {
             self.algn = Some(v.to_string());
         }
@@ -164,7 +182,7 @@ impl DPara {
 }
 
 /// A list style's level (`a:lvl1pPr` …) properties.
-fn level_of(list: Option<&Element>, lvl: usize) -> Option<&Element> {
+pub(super) fn level_of(list: Option<&Element>, lvl: usize) -> Option<&Element> {
     let l = list?;
     l.child(A, &format!("lvl{}pPr", lvl + 1))
 }
@@ -193,9 +211,9 @@ struct Conv<'a> {
 }
 
 /// The shape a placeholder inherits from: (its element, from the layout) and (from the master).
-struct Inherit {
-    layout: Option<Element>,
-    master: Option<Element>,
+pub(super) struct Inherit {
+    pub(super) layout: Option<Element>,
+    pub(super) master: Option<Element>,
 }
 
 impl<'a> Conv<'a> {
@@ -460,7 +478,8 @@ impl<'a> Conv<'a> {
         let mut content = if geom == "ellipse" {
             format!("box(width: {}, height: {}, clip: true, radius: 50%, {img})", pt(w), pt(h))
         } else if geom == "roundRect" {
-            format!("box(width: {}, height: {}, clip: true, radius: {}, {img})", pt(w), pt(h), pt(w.min(h) * 0.1667))
+            let adj = sppr.and_then(|s| s.child(A, "prstGeom")).and_then(|g| g.child(A, "avLst")).and_then(|a| a.children_named(A, "gd").find(|gd| attr(gd, "name") == Some("adj"))).and_then(|gd| attr(gd, "fmla")).and_then(|f| f.trim_start_matches("val ").trim().parse::<f64>().ok()).unwrap_or(16667.0);
+            format!("box(width: {}, height: {}, clip: true, radius: {}, {img})", pt(w), pt(h), pt(w.min(h) * (adj / 100000.0).clamp(0.0, 0.5)))
         } else {
             img
         };
@@ -539,39 +558,7 @@ impl<'a> Conv<'a> {
 
     /// The paragraph and run properties at a level, from the chain of list styles.
     fn level_props(&self, lvl: usize, ph: Option<&Element>, inh: &Inherits, ph_shapes: &Inherit, own_list: Option<&Element>, ctx: &Ctx) -> DPara {
-        let mut p = DPara::default();
-        let ph_type = ph.map(|e| attr(e, "type").unwrap_or("body")).unwrap_or("");
-        if let Some(d) = &inh.pres {
-            if let Some(l) = level_of(Some(d), lvl) {
-                p.apply(l, ctx);
-            }
-        }
-        if let Some(m) = &inh.master {
-            if let Some(ts) = m.root.child(P, "txStyles") {
-                let which = match ph_type {
-                    "title" | "ctrTitle" => "titleStyle",
-                    "" => "otherStyle",
-                    "dt" | "ftr" | "sldNum" | "hdr" => "otherStyle",
-                    _ => "bodyStyle",
-                };
-                if ph.is_some() || which == "otherStyle" {
-                    if let Some(l) = level_of(ts.child(P, which), lvl) {
-                        p.apply(l, ctx);
-                    }
-                }
-            }
-        }
-        for src in [ph_shapes.master.as_ref(), ph_shapes.layout.as_ref()] {
-            if let Some(s) = src {
-                if let Some(l) = level_of(s.child(P, "txBody").and_then(|t| t.child(A, "lstStyle")), lvl) {
-                    p.apply(l, ctx);
-                }
-            }
-        }
-        if let Some(l) = level_of(own_list, lvl) {
-            p.apply(l, ctx);
-        }
-        p
+        level_props(lvl, ph, inh, ph_shapes, own_list, ctx)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -629,8 +616,10 @@ impl<'a> Conv<'a> {
             let (top_edge, bottom_edge, leading) = match &dp.lnspc {
                 Some(Spacing::Pts(v)) => (pt(v * 0.8), pt(-v * 0.2), "0pt".to_string()),
                 Some(Spacing::Pct(v)) => {
+                    // PowerPoint's lines are v × the font's line, the extra above each line (the
+                    // first of a paragraph too).
                     let v = (v - ln_reduce).max(0.1);
-                    (format!("{}em", typ::num(asc)), format!("{}em", typ::num(-desc)), pt(natural * (v - 1.0)))
+                    (format!("{}em", typ::num((asc + (v - 1.0) * (asc + desc)).max(0.1))), format!("{}em", typ::num(-desc)), "0pt".to_string())
                 }
                 None => (format!("{}em", typ::num(asc)), format!("{}em", typ::num(-desc)), "0pt".to_string()),
             };
@@ -742,7 +731,9 @@ impl<'a> Conv<'a> {
             format!("block(width: {}, [{out}])", pt(inner_w))
         } else {
             // Unwrapped: as wide as the longest line (at least the box, for the alignment).
-            format!("context {{ let c = [{out}]; box(width: calc.max(measure(c).width, {}), c) }}", pt(inner_w))
+            // (measured as blocks of their own width: a full-width block would wrap the text)
+            let natural = out.replace("width: 100%, ", "");
+            format!("context {{ let c = [{natural}]; box(width: calc.max(measure(c, width: auto).width, {}), [{out}]) }}", pt(inner_w))
         };
         format!("#box(width: {}, height: {}, inset: (left: {}, right: {}, top: {}, bottom: {}), align({anchor}, {body_box}))", pt(w), pt(h.max(0.0)), pt(li), pt(ri), pt(ti), pt(bi))
     }
@@ -945,23 +936,62 @@ impl<'a> Conv<'a> {
     }
 }
 
+/// The paragraph and run properties at a level, from the chain of list styles: the
+/// presentation's defaults, the master's text styles, the master's and layout's placeholders' list
+/// styles, the shape's own list style.
+pub(super) fn level_props(lvl: usize, ph: Option<&Element>, inh: &Inherits, ph_shapes: &Inherit, own_list: Option<&Element>, ctx: &Ctx) -> DPara {
+    let mut p = DPara::default();
+    let ph_type = ph.map(|e| attr(e, "type").unwrap_or("body")).unwrap_or("");
+    if let Some(d) = &inh.pres {
+        if let Some(l) = level_of(Some(d), lvl) {
+            p.apply(l, ctx);
+        }
+    }
+    if let Some(m) = &inh.master {
+        if let Some(ts) = m.root.child(P, "txStyles") {
+            let which = match ph_type {
+                "title" | "ctrTitle" => "titleStyle",
+                "" => "otherStyle",
+                "dt" | "ftr" | "sldNum" | "hdr" => "otherStyle",
+                _ => "bodyStyle",
+            };
+            if ph.is_some() || which == "otherStyle" {
+                if let Some(l) = level_of(ts.child(P, which), lvl) {
+                    p.apply(l, ctx);
+                }
+            }
+        }
+    }
+    for src in [ph_shapes.master.as_ref(), ph_shapes.layout.as_ref()] {
+        if let Some(s) = src {
+            if let Some(l) = level_of(s.child(P, "txBody").and_then(|t| t.child(A, "lstStyle")), lvl) {
+                p.apply(l, ctx);
+            }
+        }
+    }
+    if let Some(l) = level_of(own_list, lvl) {
+        p.apply(l, ctx);
+    }
+    p
+}
+
 fn shapes_white(like: &Element) -> Element {
     crate::dml::solid_fill(like, "FFFFFF")
 }
 
-struct Inherits {
-    layout: Option<Document>,
-    master: Option<Document>,
-    pres: Option<Element>,
+pub(super) struct Inherits {
+    pub(super) layout: Option<Document>,
+    pub(super) master: Option<Document>,
+    pub(super) pres: Option<Element>,
 }
 
 impl Inherits {
-    fn none() -> Inherits {
+    pub(super) fn none() -> Inherits {
         Inherits { layout: None, master: None, pres: None }
     }
 
     /// The layout's and master's placeholders a slide placeholder takes after.
-    fn find(&self, ph: Option<&Element>) -> Inherit {
+    pub(super) fn find(&self, ph: Option<&Element>) -> Inherit {
         let Some(ph) = ph else { return Inherit { layout: None, master: None } };
         let t = attr(ph, "type").unwrap_or("body");
         let idx = attr(ph, "idx").unwrap_or("");

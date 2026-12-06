@@ -48,7 +48,7 @@ const INDEXED: [&str; 64] = [
     "3366FF", "33CCCC", "99CC00", "FFCC00", "FF9900", "FF6600", "666699", "969696", "003366", "339966", "003300", "333300", "993300", "993366", "333399", "333333",
 ];
 
-fn sml_color(e: &Element, theme: &Theme) -> Option<String> {
+pub(super) fn sml_color(e: &Element, theme: &Theme) -> Option<String> {
     let base = if let Some(rgb) = e.attr_ns(NONE, "rgb") {
         Some(if rgb.len() == 8 { rgb[2..].to_ascii_uppercase() } else { rgb.to_ascii_uppercase() })
     } else if let Some(t) = e.attr_ns(NONE, "theme").and_then(|t| t.parse::<usize>().ok()) {

@@ -103,6 +103,21 @@ pub const PPR_ORDER: &[&str] = &[
 pub const SPPR_ORDER: &[&str] = &["xfrm", "custGeom", "prstGeom", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill", "ln", "effectLst", "effectDag", "scene3d", "sp3d", "extLst"];
 const FILLS: &[&str] = &["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"];
 
+/// A fill of a color: `a:solidFill` (an RGB value or a theme color), or `a:noFill`.
+pub fn color_fill(like: &Element, c: &Color) -> Element {
+    match c {
+        Color::Rgb(h) => solid_fill(like, h),
+        Color::Scheme(n) => {
+            let mut f = Element::new(&like.qualify("solidFill"), A);
+            let mut s = Element::new(&like.qualify("schemeClr"), A);
+            s.set_attr("val", crate::xml::NONE, n);
+            f.push(s);
+            f
+        }
+        Color::None | Color::Auto => Element::new(&like.qualify("noFill"), A),
+    }
+}
+
 pub fn solid_fill(like: &Element, hex: &str) -> Element {
     let mut f = Element::new(&like.qualify("solidFill"), A);
     let mut c = Element::new(&like.qualify("srgbClr"), A);
@@ -116,15 +131,11 @@ fn set_fill(e: &mut Element, c: &Color, order: &[&str]) {
         e.remove_children(A, f);
     }
     match c {
-        Color::Rgb(h) => {
-            let f = solid_fill(e, h);
-            put_in_order(e, f, order);
-        }
-        Color::None => {
-            let f = Element::new(&e.qualify("noFill"), A);
-            put_in_order(e, f, order);
-        }
         Color::Auto => {}
+        c => {
+            let f = color_fill(e, c);
+            put_in_order(e, f, order);
+        }
     }
 }
 
@@ -202,22 +213,19 @@ pub fn apply_rpr(rpr: &mut Element, p: &Props) {
     }
     if let Some(h) = &p.highlight {
         rpr.remove_children(A, "highlight");
-        if let Color::Rgb(hex) = h {
+        if matches!(h, Color::Rgb(_) | Color::Scheme(_)) {
+            // a:highlight holds the color itself (what a:solidFill would).
             let mut e = a_child(rpr, "highlight");
-            let mut c = a_child(rpr, "srgbClr");
-            c.set_attr("val", n, hex);
-            e.push(c);
+            e.children = color_fill(rpr, h).children;
             put_in_order(rpr, e, RPR_ORDER);
         }
     }
     if let Some(c) = &p.shade {
         // DrawingML text has no shading: a highlight is the closest.
         rpr.remove_children(A, "highlight");
-        if let Color::Rgb(hex) = c {
+        if matches!(c, Color::Rgb(_) | Color::Scheme(_)) {
             let mut e = a_child(rpr, "highlight");
-            let mut cc = a_child(rpr, "srgbClr");
-            cc.set_attr("val", n, hex);
-            e.push(cc);
+            e.children = color_fill(rpr, c).children;
             put_in_order(rpr, e, RPR_ORDER);
         }
     }

@@ -40,6 +40,11 @@ pub fn font_dirs() -> Vec<PathBuf> {
 }
 
 impl Fonts {
+    /// No fonts (for reading a document's styles, which needs none).
+    pub fn empty() -> Fonts {
+        Fonts { book: LazyHash::new(FontBook::new()), slots: Vec::new() }
+    }
+
     pub fn discover() -> Fonts {
         let mut book = FontBook::new();
         let mut slots = Vec::new();

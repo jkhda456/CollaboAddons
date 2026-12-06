@@ -1,6 +1,6 @@
 # docu in this sandbox — a guide for agents
 
-`docu` (also `collabo-docu`) reads, edits and renders Word, Excel, PowerPoint, OpenDocument and
+`docu` (also `c-docu`, `collabo-docu`) reads, edits and renders Word, Excel, PowerPoint, OpenDocument and
 Hangul (한글) files from the command line: `.docx`, `.xlsx`, `.pptx`, the older binary `.doc`,
 `.xls`, `.ppt` (templates and macro files — `.dotx`, `.xlsm`, `.pptm`, … — too), `.odt`, `.ods`,
 `.odp` (templates, and the flat `.fodt`, `.fods`, `.fodp`), `.hwp`, `.hwpx` (HWP 3 and `.hml` read),
@@ -43,6 +43,151 @@ docu render report.docx -o check.png  # look at it (one PNG per page: check-1.pn
 Every edit prints what it did (`replaced 3 occurrences in p3, p9, t1.r2.c1`) and `saved FILE`.
 Errors say what was wrong and write nothing.
 
+## Making more in a document's own style
+
+Most new pages and paragraphs should look like ones the document already has. Read the style
+first, then make the new content from the existing look — do not guess fonts, sizes and colors.
+
+```sh
+docu look deck.pptx                    # the style at a glance: slide size, theme colors and fonts,
+                                       # layouts (which slides use them, their placeholders,
+                                       # background), the text looks and shape looks most used, with where
+docu look deck.pptx s4                 # one slide: every shape and paragraph with its look
+docu find deck.pptx "CVE" --look       # where a text is, what it looks like there, the shape it is in
+docu look report.docx                  # Word: page setup, the styles in use and what each looks
+                                       # like, formatting on top of them; docu look report.docx p7
+docu look book.xlsx                    # Excel: sheets, column widths, cell formats and their ranges
+```
+
+A look is printed as `docu style` properties — `font='Malgun Gothic' size=38pt bold color=tx2
+align=center line=1.05` — the effective values, through placeholders, layouts, masters, the
+theme and Word's styles, so what you read is what the page shows. `color=accent1`, `tx1`, `tx2`,
+`bg1`, `bg2`, … are the theme's colors (the summary prints their values); `style` takes them too.
+After `|` comes what `style` cannot set (a shape's geometry, shadow, gradient, insets): copy the
+shape to get those. `r2 @13 "12%" bold` under a paragraph is a run that looks otherwise.
+
+Then make the new things from the old ones:
+
+```sh
+docu slide deck.pptx dup 4                       # a page like slide 4 (after it), then set its text:
+docu batch deck.pptx -e 'set s5.sh1 08' -e 'set s5.sh3 "Title line\nsecond line"' -e 'image s5.sh6 new.png'
+docu new talk.pptx --like deck.pptx --slides 1,4,4,11   # a new deck: deck.pptx's theme, masters and
+                                                 # layouts, copies of slides 1, 4, 4, 11 (in that order;
+                                                 # no --slides: no slides). Unused pictures are left out.
+docu slide deck.pptx add 3 --layout GRID         # a page from a layout (look shows the layouts)
+docu copy deck.pptx s3.sh4-7 s12 x=17cm y=2.5cm  # shapes from another slide, as they look (a card and
+                                                 # its texts; pictures, tables, charts too), moved together
+docu textbox deck.pptx s12 "New caption" --like s4.sh9 x=2cm y=17cm   # a text box like that one
+docu style deck.pptx s12.sh5 --like s4.sh3       # a shape (and each of its paragraphs) like another
+docu style deck.pptx s12.sh5.p2 --like s4.sh3.p2 # a paragraph like another
+docu insert report.docx p14 "Risks" --like p7    # Word: a paragraph in p7's style (and its formatting)
+docu new memo.docx --like report.docx "Title"    # Word: styles, page setup, headers and footers, no text
+docu style book.xlsx 'Q2!A1:F1' --like 'Q1!A1'   # Excel: the cells get A1's cell format, exactly
+```
+
+- Copying a placeholder (a title, a layout's text box) makes it a plain shape that keeps its
+  position and its whole look, whatever the layout of the slide it goes on.
+- `--like` takes the look of a paragraph (and its text), a shape (its fill, outline, body and first
+  paragraph), a table cell, an Excel cell; in Word, a paragraph's style and the formatting on top
+  of it. Properties after it override: `style FILE ADDR --like SRC color=accent2`.
+- New lines `set` into a paragraph take the look most of its text has (a caption's text, not its
+  leading `▲`); restyle a part with `--match`.
+- Check the new page with `docu render FILE -o check.png --pages N` and look at it.
+
+## Laying out with HTML and CSS
+
+Placing shapes by coordinates is error-prone. Describe a page the way a web page is written —
+flexbox, grid, padding, gaps — and `docu` lays it out as a browser does (its layout is checked
+against Chromium's) and makes the document's own objects: shapes, text boxes, pictures and tables
+on a slide; paragraphs, lists and tables in Word; cells in Excel. The reverse works too: slides,
+Word documents and cell ranges come out as HTML and CSS to read and build on.
+
+```sh
+docu html deck.pptx s4                # slide 4 as HTML: a 1280×720-px <section class="slide">, each
+                                      # shape absolutely placed (left/top/width/height px), its look as
+                                      # CSS; repeated looks as classes named after the shapes (.card,
+                                      # .card-title-text); the theme as variables
+docu html deck.pptx --css             # the deck's style sheet alone (theme variables, classes)
+docu html deck.pptx s4 -o s4.html     # to a file (pictures in s4_media/) — open it in a browser
+docu layout page.html                 # where every box of a page goes (1280×720 px; W H to change)
+docu insert deck.pptx s5 --html page.html      # the page laid out on slide 5 (the whole slide)
+docu insert deck.pptx s5.sh2 --html part.html  # … in a shape's box (an empty placeholder makes way)
+docu insert deck.pptx s5 --html part.html x=2cm y=4cm w=20cm h=10cm   # … in that region
+docu set deck.pptx s5 --html s5.html   # replace the slide's shapes with the page's (html, edit, back)
+docu insert report.docx p7 --html part.html     # Word: paragraphs, lists, tables after p7
+docu insert book.xlsx 'Sheet1!B2' --html t.html # Excel: the page's tables from B2 on
+```
+
+A page for a slide:
+
+```html
+<style>
+  body { padding: 120px 64px 48px; box-sizing: border-box; display: grid;
+         grid-template-columns: repeat(3, 1fr); gap: 24px }
+  .card { background: var(--bg1); border-radius: 12px; padding: 24px;
+          box-shadow: 0 8px 24px rgba(15, 52, 66, .16); border-top: 6px solid var(--accent1);
+          display: flex; flex-direction: column; gap: 8px }
+  .card h3 { margin: 0; font-size: 24px; color: var(--tx2) }
+  .card p  { margin: 0; font-size: 16px; line-height: 1.5; color: var(--accent6) }
+  .tag { margin-top: auto; align-self: flex-start; padding: 4px 12px; border-radius: 999px;
+         background: color-mix(in srgb, var(--accent1) 15%, white); color: var(--accent1) }
+</style>
+<h1 data-ph="title">Three things</h1>
+<div class="card"><h3>Layout</h3><p>Flexbox and grid place the boxes.</p><span class="tag">flex</span></div>
+<div class="card"><h3>Theme</h3><p>var(--accent1) stays the theme's color.</p><span class="tag">theme</span></div>
+<div class="card" data-like="s3.sh4">A copy of that shape, with this text</div>
+```
+
+- **The page is the slide**: the body is the slide's area (1280 × 720 px on a 16:9 slide; 1 px =
+  1/96 in; a shape or region given: its box); `html` and `body` are 100% high, with no margin.
+  Text starts as PowerPoint's (18pt, the theme's body font, `tx1`); rem is 18pt.
+- **The theme**: `var(--accent1)` … `var(--accent6)`, `--tx1 --bg1 --tx2 --bg2 --dk1 --lt1 --dk2
+  --lt2 --hlink` are kept as the theme's colors (they change with the theme), lighter and darker
+  ones as `color-mix(in srgb, var(--accent1) 20%, white)` (`black`); `var(--font-major)`,
+  `var(--font-minor)` as the theme's fonts. `docu html FILE --css` prints their values.
+- **What becomes what**: a box with a background, border or shadow → a shape (`border-radius` →
+  rounded corners or an ellipse, a border on one side → a thin bar, `linear-gradient` → a gradient,
+  `box-shadow`, `opacity`, `transform: rotate()`); text flowing down a box → one text box (padding →
+  insets, margins → spacing, `line-height`, `text-align`, lists → bullets and numbers, `<b> <i> <u>
+  <s> <sup> <sub> <a href>` and spans → runs); a filled box keeps its plain text inside its own
+  shape (a card and its heading and text are one shape); `<img>` (files, `data:` URLs, the deck's own
+  `ppt/media/…`), inline `<svg>` → pictures (`object-fit: cover` → cropped); `<table>` → a table.
+- **Attributes**: `data-ph="title"` (`subtitle`, `body`, a placeholder idx) puts the element's text in
+  the slide's placeholder (the layout's look; only CSS you set on it applies; it takes no room in
+  the page); `data-like="s3.sh4"` makes the box a copy of that shape (its exact look, whatever CSS
+  can't say) with the box's text; `data-group` groups the box's shapes; `id` or `data-name` names
+  the shape (`s5.sh[hero]`; otherwise its first class and a number: `s5.sh[card 2]`). `docu html` marks the
+  layout's own drawings `data-from="layout"` (left out when read back) and inherited backgrounds
+  `data-bg-from`.
+- **Several slides**: a page with two or more `<section class="slide" data-layout="GRID">` makes
+  one slide of each (the first on the slide named, the rest new slides after it, in their layouts).
+- **CSS that works**: selectors (type, `.class`, `#id`, `[attr]`, descendant, `>`, `+`, `~`,
+  `:first-child`, `:last-child`, `:nth-child()`, `:not()`, `:is()`, `:has()`, `::before`/`::after`
+  with `content`), the cascade with `!important`, nesting, custom properties and `var()`, `calc()`
+  `min()` `max()` `clamp()`, px pt cm mm in em rem % vw vh; `display` block, inline, inline-block,
+  flex, grid, table, list-item, none, contents; flexbox (direction, wrap, justify-content,
+  align-items/self/content, gap, grow, shrink, basis, order); grid (template columns and rows with
+  `fr`, `repeat(auto-fill, minmax())`, areas, spans, auto-flow); `position` relative, absolute,
+  fixed with insets and `z-index`; margins (auto, collapsing), padding, borders, `box-sizing`,
+  width/height/min/max, `aspect-ratio`; fonts (`font` shorthand, weight, style, size), `line-height`,
+  `letter-spacing`, `text-indent`, `text-transform`, `text-decoration`, `white-space`, `word-break:
+  keep-all` (Korean words whole), `vertical-align`; backgrounds (colors, gradients, `url()`),
+  `border-radius`, `box-shadow`, `text-shadow`, `opacity`, `transform`, `object-fit`, `@media`.
+  Not: floats wrapping text around them, web fonts, animations, filters, JavaScript.
+- **Check**: `docu layout page.html` shows each box before you insert; `insert --html` prints each
+  shape it made with its address and box; `docu render deck.pptx -o check.png --pages 5`.
+- **Reuse a slide**: `docu html deck.pptx s4 > s4.html`, change the text or the grid, then `docu set
+  deck.pptx s9 --html s4.html` (or `insert` onto a new slide): the classes and variables are the deck's.
+- **Word**: `<h1>`–`<h6>` take the document's Heading styles, `class="Quote"` (any Word style's id
+  or name) that style, `<ul>`/`<ol>` Word lists, tables Word tables (colspan, rowspan, cell colors,
+  borders, widths across the text width, header rows), pictures inline, `break-before: page` a page
+  break; what the page's CSS sets is direct formatting over the style, the rest is the style's.
+  `docu html report.docx [p3-20]` writes the body with each Word style as a class.
+- **Excel**: values as typed (numbers, dates, `=formulas` in the sheet's own addresses), formats
+  from CSS (font, color, `background` → fill, borders, alignment), `data-numfmt="#,##0"`,
+  colspan/rowspan → merged cells, column widths from the layout. `docu html book.xlsx
+  'Sheet1!A1:F20'` (no range: the first sheet's used range) writes the cells with their formats.
+
 ## Addresses
 
 | | |
@@ -81,13 +226,15 @@ docu batch FILE script.txt                           # or: docu batch FILE -e 'r
   left alone unless you name them: `--in cmt0` (`--in cmt` in a .doc).
   `--regex` takes Rust regex syntax; `$1` in NEW is a group. `-i` ignores case, `-w` matches
   whole words. `--in p3-9` (or `--in Sheet2`, `--in s4`) limits it.
-- `style` properties (`docu help style`):
+- `style` properties (`docu help style`; `docu look FILE ADDR` prints a thing's in this form):
   - characters: `bold italic underline[=double|wave|none] strike color=red|#C00000 size=14pt
     font=NAME "font.ea=맑은 고딕" highlight=yellow bg=#FFF2CC super sub caps link=URL clear`
   - paragraphs: `align=center|right|justify style="Heading 1" indent=1cm indent.first=0.5cm
     before=6pt after=12pt line=1.5|exact:14pt keepnext pagebreak list=bullet|number|none level=2`
   - cells and shapes: `fill=#DDEBF7 numfmt="#,##0.00" valign=middle wrap border="single 1pt black"
     border.bottom=... colwidth=18 rowheight=24pt x= y= w= h= rotate=90 line=COLOR name= alt=`
+  - colors: `#C00000`, `red`, or the theme's `accent1` … `accent6`, `tx1`, `tx2`, `bg1`, `bg2`
+    (PowerPoint keeps them as theme colors; Word and Excel get the theme's value)
   - `=false` turns a flag off (`bold=false`); lengths take `pt cm mm in`.
   - `--match "lazy dog"` styles only that text (every occurrence in ADDR, or `--nth 2`);
     `p3[4:9]` styles characters 4..8.
@@ -125,6 +272,7 @@ docu sheet book.xlsx list|add NAME|rename OLD NEW|delete NAME|hide NAME|show NAM
 
 ```sh
 docu read deck.pptx s2                       # shapes: placeholder type, name, box (x,y w×h cm)
+docu look deck.pptx s2                       # and what each looks like (fill, fonts, colors …)
 docu set deck.pptx s2.sh2 "First point
 Second point"                                # a whole body: one paragraph per line
 docu style deck.pptx s2.sh2.p2 level=2       # indent a bullet

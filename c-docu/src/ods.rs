@@ -326,7 +326,7 @@ impl Ods {
                     it.extra.push(("value".into(), raw));
                 }
                 if runs {
-                    it.runs = vec![RunInfo { text: c.shown.clone(), props: odf::text_style_summary(&self.pkg, Part::Content, "table-cell", c.style.as_deref()), start: 0 }];
+                    it.runs = vec![RunInfo { text: c.shown.clone(), props: odf::text_style_summary(&self.pkg, Part::Content, "table-cell", c.style.as_deref()), start: 0, index: 0 }];
                 }
                 items.push(it);
             }

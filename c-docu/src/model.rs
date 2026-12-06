@@ -8,6 +8,8 @@ pub struct RunInfo {
     pub text: String,
     pub props: Vec<String>,
     pub start: usize,
+    /// The run's number in its paragraph (1-based; set by `look`, which lists only some).
+    pub index: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -22,6 +24,10 @@ pub struct Item {
     pub place: Option<String>,
     pub extra: Vec<(String, String)>,
     pub runs: Vec<RunInfo>,
+    /// What it looks like as `docu style` properties (`docu look`), and what it has that `style`
+    /// does not set (a shape's geometry, shadow, a gradient).
+    pub look: Vec<String>,
+    pub info: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -68,10 +74,22 @@ impl Outline {
             }
             out.push_str(&line);
             out.push('\n');
+            if !it.look.is_empty() {
+                out.push_str(&format!("{pad}    look: {}", it.look.join(" ")));
+                if !it.info.is_empty() {
+                    out.push_str(&format!("  | {}", it.info.join(" ")));
+                }
+                out.push('\n');
+            } else if !it.info.is_empty() {
+                out.push_str(&format!("{pad}    info: {}\n", it.info.join(" ")));
+            }
             for (i, r) in it.runs.iter().enumerate() {
+                // In a look, only the runs that look otherwise than their paragraph, numbered as
+                // in the paragraph.
+                let n = if it.look.is_empty() { i + 1 } else { r.index };
                 out.push_str(&format!(
                     "{pad}    r{} @{} {:?}{}{}\n",
-                    i + 1,
+                    n,
                     r.start,
                     r.text,
                     if r.props.is_empty() { "" } else { " " },
@@ -102,10 +120,21 @@ impl Outline {
                     for (k, v) in &it.extra {
                         o.insert(k.clone(), json!(v));
                     }
+                    if !it.look.is_empty() || !it.info.is_empty() {
+                        o.insert("look".into(), json!(it.look));
+                        if !it.info.is_empty() {
+                            o.insert("info".into(), json!(it.info));
+                        }
+                    }
                     if !it.runs.is_empty() {
                         o.insert(
                             "runs".into(),
-                            Value::Array(it.runs.iter().map(|r| json!({"start": r.start, "text": r.text, "props": r.props})).collect()),
+                            Value::Array(
+                                it.runs
+                                    .iter()
+                                    .map(|r| if r.index > 0 { json!({"run": r.index, "start": r.start, "text": r.text, "props": r.props}) } else { json!({"start": r.start, "text": r.text, "props": r.props}) })
+                                    .collect(),
+                            ),
                         );
                     }
                     Value::Object(o)

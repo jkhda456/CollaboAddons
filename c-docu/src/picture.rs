@@ -159,14 +159,14 @@ fn emu(pt: f64) -> i64 {
 }
 
 /// Writes the picture as a new media part and returns its name.
-fn add_media(pkg: &mut crate::opc::Package, folder: &str, img: &Image) -> String {
+pub(crate) fn add_media(pkg: &mut crate::opc::Package, folder: &str, img: &Image) -> String {
     let part = pkg.free_name(&format!("{folder}/image{{}}.{}", img.ext));
     pkg.zip.write(&part, img.bytes.clone());
     pkg.set_content_type(&part, img.mime, true);
     part
 }
 
-const IMAGE_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+pub(crate) const IMAGE_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
 
 fn max_id(root: &Element, local: &str) -> u32 {
     root.descendants().iter().filter(|e| e.local() == local).filter_map(|e| e.attr_ns(xml::NONE, "id").and_then(|v| v.parse::<u32>().ok())).max().unwrap_or(0)
@@ -195,6 +195,37 @@ fn pic_xml(id: u32, name: &str, alt: &str, rid: &str, cx: i64, cy: i64, prefix_n
 // ── Word ────────────────────────────────────────────────────────────────────────────────────
 
 impl crate::docx::Docx {
+    /// A picture's media part and its relationship from story `story`'s part: the rId.
+    pub(crate) fn image_rel(&mut self, story: usize, img: &Image) -> Result<String> {
+        let part_i = self.stories[story].part;
+        let part_name = self.parts[part_i].name.clone();
+        let media = add_media(&mut self.pkg, "word/media", img);
+        Ok(if part_i == 0 {
+            self.rels.add_part(IMAGE_REL, &media)
+        } else {
+            let mut rels = self.pkg.rels(&part_name)?;
+            let id = rels.add_part(IMAGE_REL, &media);
+            rels.save(&mut self.pkg);
+            id
+        })
+    }
+
+    /// The next free drawing id of story `story`'s part.
+    pub(crate) fn next_drawing_id(&self, story: usize) -> u32 {
+        let root = &self.parts[self.stories[story].part].doc.root;
+        max_id(root, "docPr").max(max_id(root, "cNvPr")) + 1
+    }
+
+    /// A run holding an inline picture (`w`, `wp`, `a`, `pic`, `r` prefixes).
+    pub(crate) fn picture_run_xml(id: u32, name: &str, alt: &str, rid: &str, cx: i64, cy: i64) -> String {
+        let descr = if alt.is_empty() { String::new() } else { format!(" descr=\"{}\"", xml::escape_attr_str(alt)) };
+        format!(
+            "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/><wp:docPr id=\"{id}\" name=\"{}\"{descr}/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect=\"1\"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">{}</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>",
+            xml::escape_attr_str(name),
+            pic_xml(0, name, alt, rid, cx, cy, "")
+        )
+    }
+
     /// A new paragraph after (or before) `addr` holding the picture, or with `replace`, the
     /// picture of the paragraph(s) at `addr` (the `nth`, default the first) swapped for this one.
     pub fn insert_image(&mut self, addr: &str, after: bool, img: &Image, props: &crate::props::Props, replace: bool, nth: Option<usize>) -> Result<String> {

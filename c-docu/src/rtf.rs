@@ -842,7 +842,7 @@ impl Rtf {
         let mut last: Option<&Cf> = None;
         for (k, ch) in p.chars.iter().enumerate() {
             if last != Some(&ch.cf) {
-                out.push(RunInfo { text: String::new(), props: self.cf_props(&ch.cf), start: k });
+                out.push(RunInfo { text: String::new(), props: self.cf_props(&ch.cf), start: k, index: 0 });
                 last = Some(&ch.cf);
             }
             out.last_mut().unwrap().text.push_str(&ch.atom.clone().unwrap_or_else(|| ch.c.to_string()));

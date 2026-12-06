@@ -347,6 +347,50 @@ impl Package {
         self.remove_content_type(part);
     }
 
+    /// Every part some relationship points at: those of `in_memory` (parts whose relationships
+    /// changed and are not saved yet) as given, the others' as the package has them.
+    pub fn referenced(&self, in_memory: &[(&str, &Rels)]) -> std::collections::HashSet<String> {
+        let mut set = std::collections::HashSet::new();
+        let skip: std::collections::HashSet<String> = in_memory.iter().map(|(p, _)| rels_path(p)).collect();
+        for name in self.zip.names() {
+            if !name.ends_with(".rels") || skip.contains(&name) {
+                continue;
+            }
+            // dir/_rels/name.rels → dir/name
+            let source = match name.rsplit_once("_rels/") {
+                Some((dir, file)) => format!("{dir}{}", file.trim_end_matches(".rels")),
+                None => continue,
+            };
+            if let Ok(r) = self.rels(&source) {
+                set.extend(r.list.iter().filter(|r| !r.external).map(|r| resolve(&source, &r.target)));
+            }
+        }
+        for (part, rels) in in_memory {
+            set.extend(rels.list.iter().filter(|r| !r.external).map(|r| resolve(part, &r.target)));
+        }
+        set
+    }
+
+    /// Removes the parts named that nothing refers to any more (see `referenced`), and then what
+    /// only they referred to; returns the parts removed.
+    pub fn prune(&mut self, mut candidates: Vec<String>, in_memory: &[(&str, &Rels)]) -> Vec<String> {
+        let mut gone = Vec::new();
+        // References only go away (as parts do): read them again after a removal only.
+        let mut refs = self.referenced(in_memory);
+        while let Some(part) = candidates.pop() {
+            if !self.has(&part) || refs.contains(&part) {
+                continue;
+            }
+            if let Ok(r) = self.rels(&part) {
+                candidates.extend(r.list.iter().filter(|r| !r.external).map(|r| resolve(&part, &r.target)));
+            }
+            self.remove_part(&part);
+            gone.push(part);
+            refs = self.referenced(in_memory);
+        }
+        gone
+    }
+
     /// A part name not in the package yet: `pattern` with `{}` replaced by 1, 2, ...
     pub fn free_name(&self, pattern: &str) -> String {
         let mut n = 1;

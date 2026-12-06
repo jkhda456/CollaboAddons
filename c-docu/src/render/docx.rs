@@ -25,29 +25,29 @@ fn on(e: &Element) -> bool {
 
 #[derive(Clone, Default, Debug)]
 pub struct RP {
-    ascii: Option<String>,
-    ea: Option<String>,
-    cs: Option<String>,
-    ascii_theme: Option<String>,
-    ea_theme: Option<String>,
-    size: Option<f64>,
-    bold: Option<bool>,
-    italic: Option<bool>,
-    underline: Option<(String, Option<String>)>,
-    strike: Option<bool>,
-    dstrike: Option<bool>,
-    color: Option<String>,
-    highlight: Option<String>,
-    shade: Option<String>,
-    caps: Option<bool>,
-    small_caps: Option<bool>,
-    vert: Option<String>,
-    hidden: Option<bool>,
-    spacing: Option<f64>,
-    kern: Option<f64>,
-    position: Option<f64>,
-    lang: Option<String>,
-    lang_ea: Option<String>,
+    pub(super) ascii: Option<String>,
+    pub(super) ea: Option<String>,
+    pub(super) cs: Option<String>,
+    pub(super) ascii_theme: Option<String>,
+    pub(super) ea_theme: Option<String>,
+    pub(super) size: Option<f64>,
+    pub(super) bold: Option<bool>,
+    pub(super) italic: Option<bool>,
+    pub(super) underline: Option<(String, Option<String>)>,
+    pub(super) strike: Option<bool>,
+    pub(super) dstrike: Option<bool>,
+    pub(super) color: Option<String>,
+    pub(super) highlight: Option<String>,
+    pub(super) shade: Option<String>,
+    pub(super) caps: Option<bool>,
+    pub(super) small_caps: Option<bool>,
+    pub(super) vert: Option<String>,
+    pub(super) hidden: Option<bool>,
+    pub(super) spacing: Option<f64>,
+    pub(super) kern: Option<f64>,
+    pub(super) position: Option<f64>,
+    pub(super) lang: Option<String>,
+    pub(super) lang_ea: Option<String>,
 }
 
 impl RP {
@@ -123,7 +123,7 @@ impl RP {
         }
     }
 
-    fn latin(&self, theme: &Theme) -> String {
+    pub(super) fn latin(&self, theme: &Theme) -> String {
         if let Some(t) = &self.ascii_theme {
             if let Some(f) = theme.font(t, self.lang.as_deref()) {
                 return f;
@@ -132,7 +132,7 @@ impl RP {
         self.ascii.clone().unwrap_or_else(|| "Times New Roman".into())
     }
 
-    fn east_asian(&self, theme: &Theme) -> Option<String> {
+    pub(super) fn east_asian(&self, theme: &Theme) -> Option<String> {
         if let Some(t) = &self.ea_theme {
             if let Some(f) = theme.font(t, self.lang_ea.as_deref()) {
                 return Some(f);
@@ -144,26 +144,26 @@ impl RP {
 
 #[derive(Clone, Default, Debug)]
 pub struct PP {
-    jc: Option<String>,
-    left: Option<f64>,
-    right: Option<f64>,
-    first: Option<f64>,
-    before: Option<f64>,
-    after: Option<f64>,
-    before_auto: bool,
-    after_auto: bool,
-    line: Option<f64>,
-    line_rule: Option<String>,
-    keep_next: Option<bool>,
-    keep_lines: Option<bool>,
-    page_break_before: Option<bool>,
-    contextual: Option<bool>,
-    tabs: Vec<(f64, String, Option<String>)>,
-    num: Option<(String, u32)>,
-    shade: Option<String>,
-    borders: Vec<(String, f64, String)>,
-    style: Option<String>,
-    bidi: Option<bool>,
+    pub(super) jc: Option<String>,
+    pub(super) left: Option<f64>,
+    pub(super) right: Option<f64>,
+    pub(super) first: Option<f64>,
+    pub(super) before: Option<f64>,
+    pub(super) after: Option<f64>,
+    pub(super) before_auto: bool,
+    pub(super) after_auto: bool,
+    pub(super) line: Option<f64>,
+    pub(super) line_rule: Option<String>,
+    pub(super) keep_next: Option<bool>,
+    pub(super) keep_lines: Option<bool>,
+    pub(super) page_break_before: Option<bool>,
+    pub(super) contextual: Option<bool>,
+    pub(super) tabs: Vec<(f64, String, Option<String>)>,
+    pub(super) num: Option<(String, u32)>,
+    pub(super) shade: Option<String>,
+    pub(super) borders: Vec<(String, f64, String)>,
+    pub(super) style: Option<String>,
+    pub(super) bidi: Option<bool>,
 }
 
 impl PP {
@@ -297,8 +297,8 @@ struct StyleDef {
     link: Option<String>,
 }
 
-struct Level {
-    fmt: String,
+pub(super) struct Level {
+    pub(super) fmt: String,
     text: String,
     start: i64,
     jc: String,
@@ -411,7 +411,7 @@ struct Section {
 pub struct Conv<'a> {
     d: &'a Docx,
     fonts: &'a Fonts,
-    theme: Theme,
+    pub(super) theme: Theme,
     styles: HashMap<String, StyleDef>,
     default_para: Option<String>,
     default_table: Option<String>,
@@ -442,7 +442,7 @@ pub fn convert(d: &Docx, fonts: &Fonts) -> Result<Job> {
 }
 
 impl<'a> Conv<'a> {
-    fn new(d: &'a Docx, fonts: &'a Fonts) -> Conv<'a> {
+    pub(super) fn new(d: &'a Docx, fonts: &'a Fonts) -> Conv<'a> {
         let main = d.parts[0].name.clone();
         let theme = Theme::load(&d.pkg, d.rels.first_part("theme"));
         let mut c = Conv {
@@ -589,7 +589,7 @@ impl<'a> Conv<'a> {
     }
 
     /// Paragraph properties and the paragraph's run properties (its mark), for a paragraph.
-    fn para_props(&self, p: &Element, table_style: Option<&str>) -> (PP, RP) {
+    pub(super) fn para_props(&self, p: &Element, table_style: Option<&str>) -> (PP, RP) {
         let mut pp = self.defaults_p.clone();
         let mut rp = self.defaults_r.clone();
         let theme = &self.theme;
@@ -644,7 +644,7 @@ impl<'a> Conv<'a> {
 
     /// Run properties: the paragraph's (without its mark's direct ones), the character style
     /// chain, then direct.
-    fn run_props(&self, base: &RP, r: &Element) -> RP {
+    pub(super) fn run_props(&self, base: &RP, r: &Element) -> RP {
         let mut rp = base.clone();
         let theme = &self.theme;
         if let Some(rpr) = r.child(W, "rPr") {
@@ -660,7 +660,7 @@ impl<'a> Conv<'a> {
         rp
     }
 
-    fn level(&self, num_id: &str, ilvl: u32) -> Option<&Level> {
+    pub(super) fn level(&self, num_id: &str, ilvl: u32) -> Option<&Level> {
         let (abs, ov) = self.numbering.nums.get(num_id)?;
         if let Some((_, Some(l))) = ov.get(&ilvl) {
             return Some(l);

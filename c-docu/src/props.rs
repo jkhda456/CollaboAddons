@@ -8,6 +8,32 @@ pub enum Color {
     Rgb(String), // six upper-case hex digits
     Auto,
     None,
+    /// A color of the document's theme (`accent1`, `tx1`, `bg2`, `hlink`): kept as a reference
+    /// in PowerPoint (DrawingML); other formats get the theme's value (Props::resolve_theme).
+    Scheme(String),
+}
+
+/// The theme's color names, as DrawingML writes them, and the names they go by.
+pub fn scheme_color(name: &str) -> Option<&'static str> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "accent1" => "accent1",
+        "accent2" => "accent2",
+        "accent3" => "accent3",
+        "accent4" => "accent4",
+        "accent5" => "accent5",
+        "accent6" => "accent6",
+        "tx1" | "text1" => "tx1",
+        "tx2" | "text2" => "tx2",
+        "bg1" | "background1" => "bg1",
+        "bg2" | "background2" => "bg2",
+        "dk1" | "dark1" => "dk1",
+        "dk2" | "dark2" => "dk2",
+        "lt1" | "light1" => "lt1",
+        "lt2" | "light2" => "lt2",
+        "hlink" | "hyperlink" => "hlink",
+        "folhlink" => "folHlink",
+        _ => return None,
+    })
 }
 
 impl Color {
@@ -22,11 +48,14 @@ impl Color {
         if let Some(hex) = named_color(&lower) {
             return Ok(Color::Rgb(hex.to_string()));
         }
+        if let Some(name) = scheme_color(&lower) {
+            return Ok(Color::Scheme(name.to_string()));
+        }
         let hex = match t.len() {
             3 => t.chars().flat_map(|c| [c, c]).collect::<String>(),
             6 => t.to_string(),
             8 => t[2..].to_string(), // ARGB
-            _ => return Err(err(format!("bad color {s:?} (use RRGGBB, #RGB or a name such as red)"))),
+            _ => return Err(err(format!("bad color {s:?} (use RRGGBB, #RGB, a name such as red, or a theme color: accent1-6, tx1, tx2, bg1, bg2)"))),
         };
         if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(err(format!("bad color {s:?}")));
@@ -231,6 +260,8 @@ paragraphs: align=left|center|right|justify|distribute style=STYLE indent=LEN in
             indent.first=LEN indent.hanging=LEN before=LEN after=LEN line=1.5|exact:14pt|least:12pt
             keepnext keeplines pagebreak level=N (list or outline level) bullet=CHAR|none
             list=bullet|number|none
+colors:     #RRGGBB, #RGB, a name (red, navy, darkgray ...), or the theme's: accent1 ... accent6,
+            tx1 tx2 bg1 bg2 (PowerPoint keeps them as theme colors; elsewhere the theme's value)
 cells/shapes: fill=COLOR numfmt=FORMAT valign=top|middle|bottom wrap border=\"single 1pt red\"
             border.top= border.bottom= border.left= border.right= border.outline= border.inside=
             x= y= w= h= (lengths) rotate=DEG line=COLOR line.width=LEN name=TEXT alt=TEXT
@@ -520,6 +551,32 @@ impl Props {
             || self.level.is_some()
             || self.bullet.is_some()
             || self.list.is_some()
+    }
+
+    /// The theme colors (`accent1`) the properties name, as the values `theme` gives them, for
+    /// formats that write a color's value; fails naming one the theme does not have.
+    pub fn resolve_theme(&mut self, theme: &dyn Fn(&str) -> Option<String>) -> Result<()> {
+        let mut fix = |c: &mut Option<Color>| -> Result<()> {
+            if let Some(Color::Scheme(n)) = c {
+                let hex = theme(n).ok_or_else(|| err(format!("the theme color {n} is not known here (use #RRGGBB)")))?;
+                *c = Some(Color::Rgb(hex));
+            }
+            Ok(())
+        };
+        fix(&mut self.color)?;
+        fix(&mut self.highlight)?;
+        fix(&mut self.shade)?;
+        fix(&mut self.fill)?;
+        fix(&mut self.line_color)?;
+        for (_, b) in self.borders.iter_mut() {
+            fix(&mut b.color)?;
+        }
+        Ok(())
+    }
+
+    pub fn has_theme_colors(&self) -> bool {
+        let is = |c: &Option<Color>| matches!(c, Some(Color::Scheme(_)));
+        is(&self.color) || is(&self.highlight) || is(&self.shade) || is(&self.fill) || is(&self.line_color) || self.borders.iter().any(|(_, b)| is(&b.color))
     }
 
     /// Fails naming the keys this target does not take.

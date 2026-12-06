@@ -1,11 +1,11 @@
 ---
 name: office-docs
-description: Read, edit, create, convert and render Word, Excel, PowerPoint, OpenDocument, Hangul, RTF and CSV files (.docx .xlsx .pptx, old .doc .xls .ppt, .odt .ods .odp, .hwp .hwpx, .rtf, .csv .tsv; .xlsb read) with the `docu` command - change text, formatting, cells, formulas, tables, lists, pictures, slides and sheets in place without rewriting the rest of the file, make new documents, export PDF/PNG/Markdown/CSV. Use whenever a task involves an office document; do not write Python for it.
+description: Read, edit, create, convert and render Word, Excel, PowerPoint, OpenDocument, Hangul, RTF and CSV files (.docx .xlsx .pptx, old .doc .xls .ppt, .odt .ods .odp, .hwp .hwpx, .rtf, .csv .tsv; .xlsb read) with the `docu` command (also `c-docu`) - change text, formatting, cells, formulas, tables, lists, pictures, slides and sheets in place without rewriting the rest of the file, read a document's style (theme, layouts, looks) and make new pages, slides, decks and paragraphs in it, lay out slides, Word content and tables from HTML/CSS (flexbox, grid) and read documents as HTML/CSS, make new documents, export PDF/PNG/Markdown/CSV. Use whenever a task involves an office document; do not write Python for it.
 ---
 
 # Office documents with docu
 
-`docu` edits office files **in part**: only what you name changes; every other part, run and
+`docu` (also `c-docu`) edits office files **in part**: only what you name changes; every other part, run and
 setting stays as it was (comments, tracked changes, macros, charts survive). Edit the user's
 file in place; never re-create it from scratch. Full guide: `/usr/share/doc/docu/AGENTS.md` —
 read it before the first larger task. `docu help`, `docu help style`, `docu help formulas`.
@@ -13,7 +13,11 @@ read it before the first larger task. `docu help`, `docu help style`, `docu help
 ## Steps
 
 1. **Read with addresses**: `docu read FILE` (or `docu read FILE p3-9 t1`, `'Sheet1!A1:F20'`,
-   `s2`). `--runs` shows formatting, `--json` data. `docu find FILE TEXT` locates text.
+   `s2`). `--runs` shows formatting, `--json` data. `docu find FILE TEXT` locates text
+   (`--look`: and what it looks like there).
+   **Read the style before making anything new**: `docu look FILE` (theme colors and fonts, layouts,
+   the looks most used and where; Word's styles; cell formats), `docu look FILE s4` / `p7` (each
+   shape's and paragraph's look as `style` properties: `font=... size=38pt bold color=accent1`).
 2. **Edit with the narrowest command**:
    - text: `docu replace FILE OLD NEW` (keeps formatting; `--in ADDR`, `--nth N`, `--expect N`,
      `-i`, `-w`, `--regex`)
@@ -39,6 +43,18 @@ read it before the first larger task. `docu help`, `docu help style`, `docu help
    - RTF: as Word (`p3`, `t1.r2.c3`, `hdr1.p1`, `fn1.p1`) — edited in its own bytes; CSV/TSV: one sheet
      named after the file (`set data.csv B3 12`, `insert data.csv 3:3 "a|b"`), encoding and quoting kept;
      `.xlsb`: read, `docu convert book.xlsb book.xlsx` to edit
+   - **new content in the document's own style** (don't guess fonts and colors): `docu slide FILE
+     dup 4` then `set`; `docu new talk.pptx --like deck.pptx --slides 1,4,4,11` (a deck from another
+     deck's design and slides); `docu copy FILE s3.sh4-7 s12 x=17cm y=2.5cm` (shapes as they look);
+     `docu textbox FILE s12 TEXT --like s4.sh9`; `docu style FILE ADDR --like SRC`; `docu insert
+     report.docx p14 TEXT --like p7`; `docu new memo.docx --like report.docx`; `docu style book.xlsx
+     'Q2!A1:F1' --like 'Q1!A1'`
+   - **layout with HTML and CSS** (relative positions instead of coordinates): `docu html deck.pptx
+     s4` reads a slide as HTML/CSS (shapes placed, looks as classes, the theme as `var(--accent1)`);
+     write a page with flexbox/grid, `var(--accent1)`, `<h1 data-ph="title">`, `data-like="s3.sh4"`,
+     then `docu insert deck.pptx s5 --html page.html` (`set ... --html` replaces a slide's shapes;
+     Word: `docu insert report.docx p7 --html part.html`; Excel: `docu insert book.xlsx
+     'Sheet1!B2' --html table.html`); `docu layout page.html` shows where each box goes
    - several edits at once: `docu batch FILE -e 'replace a b' -e 'style p1 bold'`
 3. **Check**: `docu read FILE ADDR` again; for layout, `docu render FILE -o check.png` and look at
    the pages. `--dry-run` previews; `-o OUT` writes a copy.

@@ -219,6 +219,34 @@ impl Xlsx {
         }
     }
 
+    /// Gives the cells of `target` the format of `src`'s (top-left) cell, as it is: the same
+    /// cell format record (`docu style ... --like CELL`).
+    pub fn copy_style(&mut self, src: &str, target: &str) -> Result<Vec<String>> {
+        let (ssi, sarea) = self.resolve(src)?;
+        let (r, c) = (sarea.rows().0, sarea.cols().0);
+        let s = self.cells(ssi).iter().find(|x| x.row == r && x.col == c).map(|x| x.style).unwrap_or_else(|| self.column_style(ssi, c).and_then(|v| v.parse().ok()).unwrap_or(0));
+        let (si, area) = self.resolve(target)?;
+        let cells: Vec<(u32, u32)> = if area.whole.is_some() {
+            self.cells(si).iter().filter(|x| in_area(&area, x.row, x.col)).map(|x| (x.row, x.col)).collect()
+        } else {
+            let (r0, r1) = area.rows();
+            let (c0, c1) = area.cols();
+            if (r1 - r0 + 1) as u64 * (c1 - c0 + 1) as u64 > 1_000_000 {
+                return Err(err(format!("{target}: too many cells")));
+            }
+            (r0..=r1).flat_map(|r| (c0..=c1).map(move |c| (r, c))).collect()
+        };
+        for (r, c) in &cells {
+            let cell = self.cell_mut(si, *r, *c);
+            if s == 0 {
+                cell.remove_own("s");
+            } else {
+                cell.set_own("s", &s.to_string());
+            }
+        }
+        Ok(vec![format!("{} ({} cell{})", area.text(), cells.len(), if cells.len() == 1 { "" } else { "s" })])
+    }
+
     /// The direct formatting of a cell style, for `read --runs`.
     fn style_summary(&self, s: u32) -> Vec<String> {
         let mut v = Vec::new();
@@ -447,7 +475,7 @@ impl Xlsx {
                     let props = self.style_summary(c.style);
                     let rich = self.rich_runs(si, c.row, c.col);
                     if rich.is_empty() {
-                        it.runs = vec![RunInfo { text: shown, props, start: 0 }];
+                        it.runs = vec![RunInfo { text: shown, props, start: 0, index: 0 }];
                     } else {
                         it.extra.push(("style".into(), props.join(" ")));
                         it.runs = rich;
@@ -517,7 +545,7 @@ impl Xlsx {
             let t = run.child(S, "t").map(|t| decode_x(&t.text())).unwrap_or_default();
             let props = run.child(S, "rPr").map(sml_font_summary).unwrap_or_default();
             let n = t.chars().count();
-            out.push(RunInfo { text: t, props, start: pos });
+            out.push(RunInfo { text: t, props, start: pos, index: 0 });
             pos += n;
         }
         out
