@@ -1,6 +1,6 @@
 ---
 name: office-docs
-description: Read, edit, create, convert and render Word, Excel, PowerPoint, OpenDocument, Hangul, RTF and CSV files (.docx .xlsx .pptx, old .doc .xls .ppt, .odt .ods .odp, .hwp .hwpx, .rtf, .csv .tsv; .xlsb read) with the `docu` command (also `c-docu`) - change text, formatting, cells, formulas, tables, lists, pictures, slides and sheets in place without rewriting the rest of the file, read a document's style (theme, layouts, looks) and make new pages, slides, decks and paragraphs in it, lay out slides, Word content and tables from HTML/CSS (flexbox, grid) and read documents as HTML/CSS, make new documents, export PDF/PNG/Markdown/CSV. Use whenever a task involves an office document; do not write Python for it.
+description: Read, edit, create, convert and render Word, Excel, PowerPoint, OpenDocument, Hangul, RTF and CSV files (.docx .xlsx .pptx, old .doc .xls .ppt, .odt .ods .odp, .hwp .hwpx, .rtf, .csv .tsv; .xlsb read) with the `docu` command (also `c-docu`) - change text, formatting, cells, formulas, tables, lists, pictures, slides and sheets in place without rewriting the rest of the file, read a document's style (theme, layouts, looks) and make new pages, slides, decks and paragraphs in it, lay out slides, Word content and tables from HTML/CSS (flexbox, grid) and read documents as HTML/CSS, make new documents, export PDF/PNG/HTML/Markdown/CSV. Use whenever a task involves an office document; do not write Python for it.
 ---
 
 # Office documents with docu
@@ -70,5 +70,9 @@ read it before the first larger task. `docu help`, `docu help style`, `docu help
   `docu new 보고서.hwpx "제목"` (or `.hwp`); `docu convert a.hwp a.hwpx` (and back).
 - Old formats edit in place (text, characters' style, cells); for more, `docu convert old.doc new.docx`
   (`xls → xlsx`, `ppt → pptx`, and `odt → docx`, `ods → xlsx`, `odp → pptx`). Also `docu convert FILE out.md|.txt|.csv|.json|.pdf`.
-- `docu render FILE -o out.pdf|png|svg [--pages 2-3]` lays it out as Office does (metric-compatible
-  fonts, Korean included); Hangul documents as Hangul does (rhwp's layout).
+- `docu render FILE -o out.pdf|png|svg|html [--pages 2-3]` lays it out as Office does (metric-compatible
+  fonts, Korean included); Hangul documents as Hangul does (rhwp's layout). `.html`: one file for a
+  browser, the pages as they look, from any format.
+- A render and `read` differ? Layouts' text is at `layout[NAME]…` (`replace … --in 'layout[NAME]'`);
+  `{field=…}` (slide and page numbers, dates) is worked out when drawn — `set` writes over it; `{hidden}`
+  is not drawn; words in pictures are not text. Don't unzip the file for it.

@@ -216,6 +216,8 @@ run convert sample-5017.hwp out-5017.md
 run render sample-5017.hwp -o out-hwp.png --ppi 48
 run render table.hwpx -o out-hwpx.svg
 run render sample-5017.hwp -o out-hwp.pdf --pages 1
+run render header-footer.hwp -o out-hwp.html
+run render table.hwpx -o out-hwpx.html
 fi
 
 # Converting and rendering
@@ -227,6 +229,11 @@ run convert book.xlsx out-summary.csv --sheet Summary
 run render report.docx -o out-report.png --ppi 48
 run render book.xlsx -o out-book.pdf
 run render deck.pptx -o out-deck.svg --pages 2
+run render deck.pptx -o out-deck2.pdf --pages 2
+run render deck.pptx -o out-deck.html
+run render report.docx -o out-report.html
+run render book.xlsx -o out-book.html
+run convert report.odt out-odt.html
 run render report.doc -o out-doc.png --ppi 48
 run render deck.ppt -o out-ppt.png --ppi 48 --pages 1
 run render out-report.docx -o out-report2.pdf

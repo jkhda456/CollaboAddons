@@ -6,6 +6,7 @@ byte), conversion, new documents, rendering, and the files docu refuses. When py
 there (DOCU_HWP5TXT, or on PATH), an independent reader sees the edits. Run by tests/run.sh.
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -153,6 +154,10 @@ def main():
     check("hwp render PDF", st == 0 and open(f("doc.pdf"), "rb").read(5) == b"%PDF-", out)
     st, out = run("render", "table.hwpx", "-o", "t.svg")
     check("hwpx render SVG", st == 0 and "<svg" in open(f("t.svg"), encoding="utf-8").read(400), out)
+    st, out = run("render", "sample-5017.hwp", "-o", "doc.html")
+    page = open(f("doc.html"), encoding="utf-8").read() if st == 0 else ""
+    ids = re.findall(r' id="([^"]+)"', page)
+    check("hwp render HTML (pages, text to select, ids of their own)", st == 0 and page.count("<section ") >= 2 and "시험 문서입니다" in re.sub(r"</?tspan[^>]*>", "", page) and len(ids) == len(set(ids)), out)
     check("no engine diagnostics on the output", "CONVERGENCE" not in out and "LAYOUT_" not in out, out)
 
     # ── refused ──────────────────────────────────────────────────────────────────────────────

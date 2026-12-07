@@ -80,7 +80,7 @@ read
                                  fonts, layouts, the text and shape looks most used, Word's styles,
                                  cell formats, with where); with ADDR each thing's effective look
                                  as `style` properties (font=... size=... color=accent1 ...)
-  html FILE [ADDR...] [--css]    slides, a Word document or a cell range as HTML and CSS: shapes
+  html FILE [ADDR...] [--css]    slides, a Word document or a cell range as HTML and CSS to edit: shapes
                                  placed absolutely, the theme as var(--accent1) var(--font-major),
                                  looks as classes named after their shapes; -o OUT.html (pictures
                                  in OUT_media/), --css the style sheet alone
@@ -131,9 +131,11 @@ make
                                  copies of the slides named, in that order (none: no slides); a
                                  .docx with OTHER's styles, page setup, headers and footers
   convert FILE OUT               doc/odt/rtf → docx, xls/ods/xlsb/csv → xlsx, ppt/odp → pptx,
-                                 hwp ↔ hwpx; any → pdf png svg txt md json (csv from sheets)
-  render FILE -o OUT.pdf|png|svg lay it out as Office would: --pages 1,3-5  --ppi 96; several
-                                 pages to PNG/SVG make OUT-1.png, OUT-2.png ... (or OUT-{p}.png)
+                                 hwp ↔ hwpx; any → pdf png svg html txt md json (csv from sheets)
+  render FILE -o OUT.pdf|png|svg|html  lay it out as Office would: --pages 1,3-5  --ppi 96; several
+                                 pages to PNG/SVG make OUT-1.png, OUT-2.png ... (or OUT-{p}.png);
+                                 HTML is one file to open in a browser: the pages as they look,
+                                 their text to select and search (docu html: HTML to edit)
 
 addresses
   Word        p3  p3-7  p3[2:9] (characters 2..8)  t1  t1.r2  t1.r2.c3  t1.r2.c3.p1
@@ -141,6 +143,8 @@ addresses
   Excel       Sheet1!B3  B3 (first sheet)  'My sheet'!A1:C9  Sheet1!B:B  Sheet1!3:5  Sheet1
   PowerPoint  s2  s2.sh3 (shape 3)  s2.sh3.p1  s2.sh3.sh1 (in a group)  s2.sh3.r1.c2 (table)
               s2.notes  s2.sh[Title 1] (by name)
+              layout[NAME].sh2.p1  master.sh1.p1: text a layout or master draws on its slides
+              (read and find list it; replace --in 'layout[NAME]' changes it)
   .doc        p3  hdr.p1  fn.p1  txbx.p2;  .ppt  s1.sh2.p1  s1.notes;  .xls  as Excel
   .hwp .hwpx  as Word: p3  t1.r2.c3  hdr1.p1  ftr1.p1  fn1.p1  en1.p1  field[NAME]
   .odt .ods .odp  as Word, Excel and PowerPoint (comments cmt1, endnotes en1)
@@ -305,7 +309,7 @@ fn run(argv: &[String]) -> Result<i32> {
                     };
                     p.keep_slides(&order.iter().map(|n| n - 1).collect::<Vec<_>>())?;
                     let o = p.outline(false, &[])?;
-                    let slides: Vec<String> = o.items.iter().filter(|i| i.kind == "slide").map(|i| format!("{} {}", i.addr, i.style.clone().unwrap_or_default())).collect();
+                    let slides: Vec<String> = o.items.iter().filter(|i| i.kind == "slide").map(|i| format!("{} {}{}", i.addr, i.style.clone().unwrap_or_default(), if i.extra.iter().any(|(k, _)| k == "hidden") { " (hidden)" } else { "" })).collect();
                     if slides.is_empty() {
                         "no slides; add them with docu slide FILE add --layout NAME".to_string()
                     } else {
@@ -403,7 +407,7 @@ fn run(argv: &[String]) -> Result<i32> {
                     AnyDoc::Pptx(p) => render::html_out::pptx(p, &file, &addrs, &fonts, &opts)?,
                     AnyDoc::Docx(x) => render::html_out::docx(x, &file, &addrs, &fonts, &opts)?,
                     AnyDoc::Xlsx(x) => render::html_out::xlsx(x, &file, &addrs, &opts)?,
-                    _ => return Err(err("docu html is for .pptx and .docx files (and sheets: docu html FILE.xlsx RANGE)")),
+                    _ => return Err(err(format!("docu html writes .pptx, .docx and .xlsx files as HTML to edit; a page to look at, from any format: docu render {file} -o OUT.html"))),
                 };
                 match out {
                     Some(o) => {
@@ -427,7 +431,10 @@ fn run(argv: &[String]) -> Result<i32> {
         }
         "read" | "cat" | "show" => {
             let d = AnyDoc::open(&file)?;
-            let o = d.outline(a.has(&["--runs"]), &a.pos[1..])?;
+            let mut o = d.outline(a.has(&["--runs"]), &a.pos[1..])?;
+            if let (AnyDoc::Pptx(p), false) = (&d, a.has(&["--plain"])) {
+                o.items.extend(p.backdrop_outline(&a.pos[1..]).items);
+            }
             if a.has(&["--json"]) {
                 println!("{}", serde_json::to_string_pretty(&o.json()).unwrap());
             } else {
@@ -449,21 +456,40 @@ fn run(argv: &[String]) -> Result<i32> {
         "find" | "grep" | "search" => {
             let d = AnyDoc::open(&file)?;
             let f = finder(&a, a.need(1, "PATTERN")?)?;
-            let ms = d.find(&f, a.get(&["--in"]), a.has(&["--formulas"]))?;
+            let scope = a.get(&["--in"]);
+            let on_backdrop = matches!(&d, AnyDoc::Pptx(_)) && scope.map(pptx::is_backdrop).unwrap_or(false);
+            let ms = if on_backdrop { Vec::new() } else { d.find(&f, scope, a.has(&["--formulas"]))? };
+            // What layouts and masters write on the slides.
+            let back = match &d {
+                AnyDoc::Pptx(p) if scope.is_none() || on_backdrop => p.find_backdrop(&f, scope)?,
+                _ => Vec::new(),
+            };
+            let total = ms.len() + back.len();
+            let back_line = |(m, on): &(model::Match, String)| format!("{}[{}:{}] {}  (shows on {on})", m.addr, m.start, m.end, m.context);
             if a.has(&["--look"]) {
                 find_looks(&d, &ms, &a)?;
+                if !a.has(&["--json"]) {
+                    back.iter().for_each(|b| println!("{}", back_line(b)));
+                }
             } else if a.has(&["--json"]) {
-                let v: Vec<_> = ms.iter().map(|m| json!({"addr": m.addr, "start": m.start, "end": m.end, "text": m.text, "context": m.context})).collect();
+                let one = |m: &model::Match| json!({"addr": m.addr, "start": m.start, "end": m.end, "text": m.text, "context": m.context});
+                let mut v: Vec<_> = ms.iter().map(one).collect();
+                v.extend(back.iter().map(|(m, on)| {
+                    let mut j = one(m);
+                    j["shows on"] = json!(on);
+                    j
+                }));
                 println!("{}", serde_json::to_string_pretty(&v).unwrap());
             } else {
                 for m in &ms {
                     println!("{}[{}:{}] {}", m.addr, m.start, m.end, m.context);
                 }
+                back.iter().for_each(|b| println!("{}", back_line(b)));
                 if !a.has(&["-q", "--quiet"]) {
-                    eprintln!("{} match{}", ms.len(), if ms.len() == 1 { "" } else { "es" });
+                    eprintln!("{total} match{}", if total == 1 { "" } else { "es" });
                 }
             }
-            Ok(if ms.is_empty() { 1 } else { 0 })
+            Ok(if total == 0 { 1 } else { 0 })
         }
         "render" | "export" | "print" => {
             #[cfg(feature = "render")]
@@ -480,6 +506,7 @@ fn run(argv: &[String]) -> Result<i32> {
                     pages: a.get(&["--pages"]).map(render::parse_pages).transpose()?,
                     ppi: a.get(&["--ppi", "--dpi"]).map(|v| v.parse::<f64>().map_err(|_| err("--ppi needs a number"))).transpose()?.unwrap_or(96.0),
                     keep_typst: a.has(&["--typst"]),
+                    title: base_name(&file),
                 };
                 let (written, warnings) = render::render(&d, &out, &opts)?;
                 for w in &warnings {
@@ -519,15 +546,15 @@ fn run(argv: &[String]) -> Result<i32> {
                 (_, "csv") => convert::csv(&d, a.get(&["--sheet"]))?.into_bytes(),
                 (_, "json") => serde_json::to_string_pretty(&d.outline(false, &[])?.json()).unwrap().into_bytes(),
                 #[cfg(feature = "render")]
-                (_, "pdf" | "png" | "svg") => {
-                    let opts = render::Options { pages: a.get(&["--pages"]).map(render::parse_pages).transpose()?, ppi: 96.0, keep_typst: false };
+                (_, "pdf" | "png" | "svg" | "html" | "htm") => {
+                    let opts = render::Options { pages: a.get(&["--pages"]).map(render::parse_pages).transpose()?, ppi: 96.0, keep_typst: false, title: base_name(&file) };
                     let (written, _) = render::render(&d, &out, &opts)?;
                     for w in written {
                         println!("wrote {w}");
                     }
                     return Ok(0);
                 }
-                (_, e) => return Err(err(format!("cannot convert a {} to .{e} (doc/odt/rtf→docx, xls/ods/xlsb/csv→xlsx, ppt/odp→pptx, hwp↔hwpx; any → pdf, png, svg, txt, md, csv, json)", d.kind()))),
+                (_, e) => return Err(err(format!("cannot convert a {} to .{e} (doc/odt/rtf→docx, xls/ods/xlsb/csv→xlsx, ppt/odp→pptx, hwp↔hwpx; any → pdf, png, svg, html, txt, md, csv, json)", d.kind()))),
             };
             write_atomic(&out, &bytes)?;
             println!("wrote {out}");
@@ -736,6 +763,12 @@ fn write_atomic(path: &str, bytes: &[u8]) -> Result<()> {
     })
 }
 
+/// A file's name without its folders.
+#[cfg(feature = "render")]
+fn base_name(path: &str) -> String {
+    std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
+}
+
 /// Counts of addresses: `p2, p5 (x2)`.
 fn summarize(addrs: &[String]) -> String {
     let mut out: Vec<(String, usize)> = Vec::new();
@@ -756,19 +789,41 @@ fn edit(d: &mut AnyDoc, cmd: &str, a: &Args) -> Result<Outcome> {
             let new = a.need(2, "NEW text")?;
             let f = finder(a, old)?;
             let done = d.replace(&f, new, a.get(&["--in"]), a.num(&["--nth"])?, a.has(&["--formulas"]))?;
+            // What was not changed though it reads the same: fields, and text a layout or master
+            // draws on the slides.
+            let mut notes = Vec::new();
+            if !d.left().is_empty() {
+                notes.push(format!("left as it is in {}: a field there (a slide or page number, a date) shows its own text; `set` writes text in its place", summarize(d.left())));
+            }
+            if let (AnyDoc::Pptx(p), None) = (&*d, a.get(&["--in"])) {
+                let hits = p.find_backdrop(&f, None)?;
+                let mut ids: Vec<(String, &str)> = Vec::new();
+                for (m, on) in &hits {
+                    let id = m.addr.find(".sh").map(|i| m.addr[..i].to_string()).unwrap_or_else(|| m.addr.clone());
+                    if !ids.iter().any(|(x, _)| *x == id) {
+                        ids.push((id, on));
+                    }
+                }
+                for (id, on) in ids {
+                    notes.push(format!("not changed in {id}, which draws it on {on}: add --in '{id}' to change it there"));
+                }
+            }
+            let tail = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
             if let Some(n) = a.num(&["--expect"])? {
                 if done.len() != n {
-                    return Err(err(format!("expected {n} matches of {old:?}, found {} (nothing written)", done.len())));
+                    return Err(err(format!("expected {n} matches of {old:?}, found {} (nothing written){tail}", done.len())));
                 }
             }
             if done.is_empty() {
-                return Err(err(format!("no match for {old:?} (nothing written)")));
+                return Err(err(format!("no match for {old:?} (nothing written){tail}")));
             }
-            Ok(Outcome {
-                lines: vec![format!("replaced {} occurrence{} in {}", done.len(), if done.len() == 1 { "" } else { "s" }, summarize(&done))],
-                json: json!({"replaced": done.len(), "where": done}),
-                changed: true,
-            })
+            let mut lines = vec![format!("replaced {} occurrence{} in {}", done.len(), if done.len() == 1 { "" } else { "s" }, summarize(&done))];
+            let mut j = json!({"replaced": done.len(), "where": done});
+            if !notes.is_empty() {
+                j["notes"] = json!(notes);
+            }
+            lines.extend(notes);
+            Ok(Outcome { lines, json: j, changed: true })
         }
         "set" if a.get(&["--html"]).is_some() => html_insert(d, a, true),
         "set" => {
@@ -968,7 +1023,7 @@ fn edit(d: &mut AnyDoc, cmd: &str, a: &Args) -> Result<Outcome> {
             let line = match op {
                 "list" | "ls" => {
                     let o = p.outline(false, &[])?;
-                    let lines: Vec<String> = o.items.iter().filter(|i| i.kind == "slide").map(|i| format!("{} {}", i.addr, i.style.clone().unwrap_or_default())).collect();
+                    let lines: Vec<String> = o.items.iter().filter(|i| i.kind == "slide").map(|i| format!("{} {}{}", i.addr, i.style.clone().unwrap_or_default(), if i.extra.iter().any(|(k, _)| k == "hidden") { " (hidden)" } else { "" })).collect();
                     return Ok(Outcome { lines, json: json!(null), changed: false });
                 }
                 "add" | "new" => {

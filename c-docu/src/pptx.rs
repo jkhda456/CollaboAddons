@@ -17,6 +17,39 @@ pub struct Slide {
     pub notes: Option<(String, Document)>,
     pub layout: Option<String>,
     pub rid: String,
+    /// The slide's XML as opened with its slide-number fields brought up to date, when the file
+    /// held other numbers: a slide still like that is not written back.
+    numbered: Option<String>,
+}
+
+/// A layout or master whose own drawings (not its placeholders) show on slides.
+pub struct Backdrop {
+    /// Its address: `layout[NAME]`, `master`.
+    pub id: String,
+    part: String,
+    doc: Document,
+    /// The slides it shows on.
+    pub slides: Vec<usize>,
+}
+
+/// Slides as addresses: `s1, s5-11`.
+fn slide_list(slides: &[usize]) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < slides.len() {
+        let mut j = i;
+        while j + 1 < slides.len() && slides[j + 1] == slides[j] + 1 {
+            j += 1;
+        }
+        out.push(if j > i { format!("s{}-{}", slides[i] + 1, slides[j] + 1) } else { format!("s{}", slides[i] + 1) });
+        i = j + 1;
+    }
+    out.join(", ")
+}
+
+/// Whether an address names a layout's or master's drawings.
+pub fn is_backdrop(addr: &str) -> bool {
+    addr.starts_with("layout[") || addr == "master" || addr.starts_with("master.") || addr.starts_with("master[")
 }
 
 pub struct Pptx {
@@ -28,6 +61,8 @@ pub struct Pptx {
     pub slides: Vec<Slide>,
     /// Parts removed (slides deleted): not to be written back.
     removed: Vec<String>,
+    /// Where the last `replace` left matches as they were: in fields.
+    pub left: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -79,10 +114,168 @@ impl Pptx {
                     None => None,
                 };
                 let layout = rels.first_part("slideLayout").and_then(|p| pkg.zip.real_name(&p));
-                slides.push(Slide { part, doc, rels, notes, layout, rid });
+                slides.push(Slide { part, doc, rels, notes, layout, rid, numbered: None });
             }
         }
-        Ok(Pptx { pkg, kind, pres_part: main.to_string(), pres, pres_rels, slides, removed: Vec::new() })
+        let mut p = Pptx { pkg, kind, pres_part: main.to_string(), pres, pres_rels, slides, removed: Vec::new(), left: Vec::new() };
+        // A slide-number field holds the number it last showed, another once slides were added or
+        // moved: read as what it shows.
+        for si in 0..p.slides.len() {
+            let n = p.slide_number(si);
+            let s = &mut p.slides[si];
+            if dml::set_slide_number(&mut s.doc.root, n) {
+                s.numbered = Some(s.doc.to_string());
+            }
+        }
+        Ok(p)
+    }
+
+    /// The number slide `si` shows.
+    pub fn slide_number(&self, si: usize) -> i64 {
+        self.pres.root.attr_ns(NONE, "firstSlideNum").and_then(|v| v.parse::<i64>().ok()).unwrap_or(1) + si as i64
+    }
+
+    /// The layouts and masters drawn behind the slides, with the slides each shows on.
+    pub fn backdrops(&self) -> Vec<Backdrop> {
+        let shows = |d: &Document| d.root.attr_ns(NONE, "showMasterSp").map(|v| v != "0" && v != "false").unwrap_or(true);
+        let mut out: Vec<(bool, Backdrop)> = Vec::new();
+        let add = |out: &mut Vec<(bool, Backdrop)>, master: bool, part: &str, si: usize| {
+            if let Some((_, b)) = out.iter_mut().find(|(_, b)| b.part == part) {
+                b.slides.push(si);
+            } else if let Ok(doc) = self.pkg.xml(part) {
+                out.push((master, Backdrop { id: String::new(), part: part.to_string(), doc, slides: vec![si] }));
+            }
+        };
+        for (si, s) in self.slides.iter().enumerate() {
+            let Some(layout) = s.layout.as_ref().filter(|_| shows(&s.doc)) else { continue };
+            add(&mut out, false, layout, si);
+            let over = out.iter().find(|(_, b)| b.part == *layout).map(|(_, b)| shows(&b.doc)).unwrap_or(false);
+            if over {
+                if let Some(m) = self.pkg.rels(layout).ok().and_then(|r| r.first_part("slideMaster")) {
+                    add(&mut out, true, &m, si);
+                }
+            }
+        }
+        out.sort_by_key(|(master, _)| *master);
+        let mut used: Vec<String> = Vec::new();
+        for (master, b) in &mut out {
+            let name = b.doc.root.child(P, "cSld").and_then(|c| c.attr_ns(NONE, "name")).unwrap_or("").to_string();
+            let base = if *master { "master".to_string() } else { name };
+            let mut name = base.clone();
+            let mut k = 2;
+            while used.contains(&name) {
+                name = format!("{base}#{k}");
+                k += 1;
+            }
+            b.id = match (*master, k) {
+                (true, 2) => "master".into(),
+                (true, _) => format!("master[{}]", k - 1),
+                (false, _) => format!("layout[{name}]"),
+            };
+            used.push(name);
+        }
+        out.into_iter().map(|(_, b)| b).collect()
+    }
+
+    /// The text bodies of a layout's or master's own drawings: (address, path).
+    fn backdrop_bodies(b: &Backdrop) -> Vec<(String, Vec<usize>)> {
+        let mut out = Vec::new();
+        for sh in Self::shapes(&b.doc) {
+            let el = at(&b.doc.root, &sh.path);
+            if sh.placeholder.is_some() || is_hidden(el) {
+                continue;
+            }
+            if let Some(tb) = Self::text_body_path(el) {
+                let mut p = sh.path.clone();
+                p.push(tb);
+                out.push((format!("{}.{}", b.id, sh.id), p));
+            }
+        }
+        out
+    }
+
+    /// What layouts and masters write on the slides (`read`): all of it, or what shows on the
+    /// slides named, or what is at the addresses named.
+    pub fn backdrop_outline(&self, filter: &[String]) -> Outline {
+        let mut items = Vec::new();
+        for b in self.backdrops() {
+            let on_named = b.slides.iter().any(|si| filter.contains(&format!("s{}", si + 1)));
+            let named = filter.iter().any(|f| f == &b.id || f.starts_with(&format!("{}.", b.id)));
+            if !filter.is_empty() && !on_named && !named {
+                continue;
+            }
+            let mut lines = Vec::new();
+            for (addr, body) in Self::backdrop_bodies(&b) {
+                self.body_items(&b.doc, &addr, &body, 1, false, 0, &mut lines);
+            }
+            if !on_named && !filter.is_empty() {
+                lines = crate::doc::filter_outline(Outline { items: lines }, filter).items;
+            }
+            if lines.is_empty() {
+                continue;
+            }
+            let kind = if b.id.starts_with("master") { "master" } else { "layout" };
+            let mut it = Item { addr: b.id.clone(), kind: kind.into(), ..Default::default() };
+            it.extra.push(("shows on".into(), slide_list(&b.slides)));
+            items.push(it);
+            items.append(&mut lines);
+        }
+        Outline { items }
+    }
+
+    /// Where layouts and masters have a text (`scope`: only there), with the slides it shows on.
+    pub fn find_backdrop(&self, f: &Finder, scope: Option<&str>) -> Result<Vec<(Match, String)>> {
+        let all = self.backdrops();
+        if let Some(s) = scope {
+            if !all.iter().any(|b| s == b.id || s.starts_with(&format!("{}.", b.id))) {
+                return Err(err(format!("no {s} shows on a slide; there are: {}", all.iter().map(|b| b.id.as_str()).collect::<Vec<_>>().join(", "))));
+            }
+        }
+        let mut out = Vec::new();
+        for b in &all {
+            for (addr, body) in Self::backdrop_bodies(b) {
+                for (k, p) in at(&b.doc.root, &body).elements().filter(|e| e.is(A, "p")).enumerate() {
+                    let addr = format!("{addr}.p{}", k + 1);
+                    if scope.map(|s| s != addr && !addr.starts_with(&format!("{s}."))).unwrap_or(false) {
+                        continue;
+                    }
+                    let t = text::text_of(&Dml, p);
+                    for (a, e, _) in f.find(&t, None) {
+                        out.push((Match { addr: addr.clone(), start: a, end: e, text: t.chars().skip(a).take(e - a).collect(), context: text::escape_line(&t) }, slide_list(&b.slides)));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// `replace --in 'layout[NAME]'`: in what a layout or master writes on its slides.
+    fn replace_backdrop(&mut self, f: &Finder, with: &str, scope: &str, nth: Option<usize>) -> Result<Vec<String>> {
+        self.find_backdrop(f, Some(scope))?;
+        let mut done = Vec::new();
+        let mut left = Vec::new();
+        let mut count = 0;
+        for mut b in self.backdrops() {
+            let before = done.len();
+            for (addr, body) in Self::backdrop_bodies(&b) {
+                let mut n = 0;
+                for p in at_mut(&mut b.doc.root, &body).elements_mut() {
+                    if !p.is(A, "p") {
+                        continue;
+                    }
+                    n += 1;
+                    let addr = format!("{addr}.p{n}");
+                    if scope == addr || addr.starts_with(&format!("{scope}.")) {
+                        replace_in(p, f, with, None, nth, &mut count, &addr, &mut done, &mut left)?;
+                    }
+                }
+            }
+            if done.len() > before {
+                self.pkg.put_xml(&b.part, &b.doc);
+            }
+        }
+        self.left = left;
+        Ok(done)
     }
 
     pub(crate) fn sp_tree_path(doc: &Document) -> Option<Vec<usize>> {
@@ -307,6 +500,7 @@ impl Pptx {
                 it.extra.push(("hidden".into(), String::new()));
             }
             items.push(it);
+            let (sw, shh) = self.slide_size();
             let bodies = self.bodies(si, false);
             for sh in Self::shapes(doc) {
                 let el = at(&doc.root, &sh.path);
@@ -317,7 +511,13 @@ impl Pptx {
                     it.place = Some(if idx.is_empty() { t.clone() } else { format!("{t} {idx}") });
                 }
                 it.extra.push(("name".into(), sh.name.clone()));
+                if is_hidden(el) {
+                    it.extra.push(("hidden".into(), String::new()));
+                }
                 if let Some((x, y, w, h)) = self.geometry(si, &sh) {
+                    if !sh.id.contains('.') && (x + w <= 0 || y + h <= 0 || x >= sw || y >= shh) {
+                        it.extra.push(("off the slide".into(), String::new()));
+                    }
                     it.extra.push(("box".into(), format!("{:.1},{:.1} {:.1}x{:.1}cm", x as f64 / 360000.0, y as f64 / 360000.0, w as f64 / 360000.0, h as f64 / 360000.0)));
                 }
                 if let Some(t) = table_path(el) {
@@ -335,12 +535,12 @@ impl Pptx {
                 }
                 items.push(it);
                 for (addr, body) in bodies.iter().filter(|(a, _)| *a == saddr || a.starts_with(&format!("{saddr}.r"))) {
-                    self.body_items(doc, addr, body, depth + 1, with_runs, &mut items);
+                    self.body_items(doc, addr, body, depth + 1, with_runs, self.slide_number(si), &mut items);
                 }
             }
             for (addr, body) in self.bodies(si, true) {
                 items.push(Item { addr: addr.clone(), kind: "notes".into(), depth: 1, ..Default::default() });
-                self.body_items(self.slide_doc(si, true).unwrap(), &addr, &body, 2, with_runs, &mut items);
+                self.body_items(self.slide_doc(si, true).unwrap(), &addr, &body, 2, with_runs, self.slide_number(si), &mut items);
             }
         }
         // Shapes named in the filter (s2.sh[Title 1].p1) by their numbers.
@@ -357,7 +557,8 @@ impl Pptx {
         Ok(crate::doc::filter_outline(Outline { items }, &filter))
     }
 
-    fn body_items(&self, d: &Document, addr: &str, body: &[usize], depth: usize, with_runs: bool, items: &mut Vec<Item>) {
+    #[allow(clippy::too_many_arguments)]
+    fn body_items(&self, d: &Document, addr: &str, body: &[usize], depth: usize, with_runs: bool, number: i64, items: &mut Vec<Item>) {
         let b = at(&d.root, body);
         let mut n = 0;
         for p in b.elements() {
@@ -373,6 +574,17 @@ impl Pptx {
             if let Some(l) = p.child(A, "pPr").and_then(|pp| pp.attr_ns(NONE, "lvl")).and_then(|l| l.parse::<u32>().ok()) {
                 if l > 0 {
                     it.extra.push(("level".into(), (l + 1).to_string()));
+                }
+            }
+            // Fields: what they show is worked out, not what is written there.
+            for (_, _, kind) in dml::fields(p) {
+                let what = match kind.as_str() {
+                    "slidenum" => "slide number".to_string(),
+                    k if k.starts_with("datetime") => format!("date, drawn as {}", dml::field_text(k, number).unwrap_or_default()),
+                    k => k.to_string(),
+                };
+                if !it.extra.iter().any(|(k, v)| k == "field" && *v == what) {
+                    it.extra.push(("field".into(), what));
                 }
             }
             if with_runs {
@@ -449,6 +661,11 @@ impl Pptx {
 
     pub fn replace(&mut self, f: &Finder, with: &str, scope: Option<&str>, nth: Option<usize>) -> Result<Vec<String>> {
         let with = text::unescape(with);
+        self.left.clear();
+        if let Some(s) = scope.filter(|s| is_backdrop(s)) {
+            return self.replace_backdrop(f, &with, s, nth);
+        }
+        let mut left = Vec::new();
         let only: Option<(Vec<Vec<usize>>, Option<(usize, usize)>)> = match scope.map(|s| self.resolve(s)).transpose()? {
             Some(Target::Paras { paras, range, .. }) => Some((paras, range)),
             _ => None,
@@ -469,24 +686,11 @@ impl Pptx {
                         continue;
                     }
                 }
-                let t = text::text_of(&Dml, p);
-                let mut ms = f.find(&t, Some(&with));
-                if let Some((_, Some((ra, rb)))) = &only {
-                    ms.retain(|(a, b, _)| a >= ra && b <= rb);
-                }
-                let mut chosen = Vec::new();
-                for m in ms {
-                    count += 1;
-                    if nth.map(|x| x == count).unwrap_or(true) {
-                        chosen.push(m);
-                    }
-                }
-                for (a, e, rep) in chosen.iter().rev() {
-                    text::replace_range(&Dml, p, *a, *e, rep)?;
-                    done.push(format!("{addr}.p{n}"));
-                }
+                let within = only.as_ref().and_then(|(_, r)| *r);
+                replace_in(p, f, &with, within, nth, &mut count, &format!("{addr}.p{n}"), &mut done, &mut left)?;
             }
         }
+        self.left = left;
         Ok(done)
     }
 
@@ -870,7 +1074,7 @@ impl Pptx {
         }
         lst.children.insert(at_i, Node::Element(e));
         let rels = self.pkg.rels(&part)?;
-        self.slides.insert(pos, Slide { part, doc, rels, notes, layout, rid });
+        self.slides.insert(pos, Slide { part, doc, rels, notes, layout, rid, numbered: None });
         Ok(())
     }
 
@@ -1194,8 +1398,14 @@ impl Pptx {
     }
 
     pub fn save(&mut self) -> Result<Vec<u8>> {
-        for s in &mut self.slides {
-            self.pkg.put_xml(&s.part, &s.doc);
+        for si in 0..self.slides.len() {
+            let n = self.slide_number(si);
+            let s = &mut self.slides[si];
+            // Slides that moved show other numbers now.
+            dml::set_slide_number(&mut s.doc.root, n);
+            if s.numbered.is_none() || s.numbered.as_deref() != Some(s.doc.to_string().as_str()) {
+                self.pkg.put_xml(&s.part, &s.doc);
+            }
             s.rels.save(&mut self.pkg);
             if let Some((np, nd)) = &s.notes {
                 self.pkg.put_xml(np, nd);
@@ -1205,6 +1415,43 @@ impl Pptx {
         self.pres_rels.save(&mut self.pkg);
         self.pkg.save()
     }
+}
+
+/// Replaces `f`'s matches in a paragraph (those inside `within`; the `nth` of all counted so far
+/// when given), adding its address to `done` for each — or to `left` for a match in a field, which
+/// would go on showing what it shows.
+#[allow(clippy::too_many_arguments)]
+fn replace_in(p: &mut Element, f: &Finder, with: &str, within: Option<(usize, usize)>, nth: Option<usize>, count: &mut usize, addr: &str, done: &mut Vec<String>, left: &mut Vec<String>) -> Result<()> {
+    let t = text::text_of(&Dml, p);
+    let mut ms = f.find(&t, Some(with));
+    if let Some((a, b)) = within {
+        ms.retain(|(s, e, _)| *s >= a && *e <= b);
+    }
+    if ms.is_empty() {
+        return Ok(());
+    }
+    let fields = dml::fields(p);
+    let mut chosen = Vec::new();
+    for m in ms {
+        *count += 1;
+        if nth.map(|x| x == *count).unwrap_or(true) {
+            if fields.iter().any(|(a, b, _)| m.0 < *b && m.1 > *a) {
+                left.push(addr.to_string());
+            } else {
+                chosen.push(m);
+            }
+        }
+    }
+    for (a, e, rep) in chosen.iter().rev() {
+        text::replace_range(&Dml, p, *a, *e, rep)?;
+        done.push(addr.to_string());
+    }
+    Ok(())
+}
+
+/// Whether a shape is hidden (PowerPoint's selection pane): not drawn.
+fn is_hidden(el: &Element) -> bool {
+    el.elements().find(|c| c.local().starts_with("nv")).and_then(|v| v.child(P, "cNvPr")).and_then(|c| c.attr_ns(NONE, "hidden")).map(|h| h == "1" || h == "true").unwrap_or(false)
 }
 
 fn push_rel(rels: &mut Rels, id: &str, rtype: &str, target: &str, external: bool) {

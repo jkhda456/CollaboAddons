@@ -28,6 +28,7 @@ styled p3
 saved report.docx
 $ docu set book.xlsx 'Summary!B2' 1500        # dependent formulas recalculated on save
 $ docu render deck.pptx -o slides.png         # slides-1.png, slides-2.png
+$ docu render deck.pptx -o deck.html          # one file for a browser: the pages as they look
 $ docu look deck.pptx s4.sh3                  # what it looks like, as style properties
   s4.sh3 <title 104> {name=Text 1} {box=1.9,7.8 11.1x3.7cm}
       look: fill=none valign=top  | inset=0,0,0,0pt
@@ -50,8 +51,8 @@ s4.sh4 card 1 top: border at 1.7,4.0cm 9.7x0.2cm
 | `/usr/share/doc/docu/AGENTS.md` | the guide for agents: the read–edit–check loop, addresses, every command, per-format notes, pitfalls |
 | `/etc/codex/skills/office-docs/SKILL.md`, `/root/.agent/skills/office-docs/SKILL.md`, `/root/.claude/skills/office-docs/SKILL.md` | the guide as a skill, for Codex, agent and Claude Code |
 
-The image is 76 MB, so the add-on is not bundled in the runtime (`addons/README.md`); an app
-takes `out/c-docu.cpio` and `out/c-docu.json`.
+The add-on is 75 MB, so the runtime does not come with it (`addons/README.md`): the launcher's setup
+wizard proposes to download it, `./launcher --addons get c-docu` does.
 
 ## Turning it on
 
@@ -59,8 +60,8 @@ takes `out/c-docu.cpio` and `out/c-docu.json`.
 "addons": {"c-docu": true}
 ```
 
-or `--addon-dir addons/c-docu/out --addon c-docu` on the engine's command line. It has no
-settings. Documents in a mounted folder (`--mount`) are edited where they are.
+or `--addon c-docu` on the engine's command line, `./launcher --addons enable c-docu` in a runtime. It
+has no settings. Documents in a mounted folder (`--mount`) are edited where they are.
 
 ## What it does
 
@@ -95,8 +96,8 @@ settings. Documents in a mounted folder (`--mount`) are edited where they are.
   (shapes onto a slide as they look: placeholders made plain shapes with their look written on
   them, group members in slide coordinates, pictures, links and charts related from the new
   slide), `--like ADDR` on `style`, `insert` and `textbox` (one thing's look given to another;
-  Excel cells get the cell format itself), `convert` (doc → docx, xls → xlsx, ppt → pptx; any → PDF, PNG, SVG, Markdown,
-  text, CSV, JSON), `render` (PDF, PNG, SVG).
+  Excel cells get the cell format itself), `convert` (doc → docx, xls → xlsx, ppt → pptx; any → PDF, PNG, SVG, HTML,
+  Markdown, text, CSV, JSON), `render` (PDF, PNG, SVG, HTML).
 
 Addresses: Word `p3`, `p3[2:9]`, `t1.r2.c3`, `hdr1.p1`, `fn1.p1`, `cmt0`; Excel `Sheet1!B3`,
 `Sheet1!A1:C9`, `Sheet1!3:5`, `Sheet1!B:B`; PowerPoint `s2.sh3.p1`, `s2.sh3.r1.c2`,
@@ -129,6 +130,7 @@ One Rust crate (`src/`, about 55,000 lines), no Office or LibreOffice code:
 | `render/look.rs` | looks: the renderer's style chains (PowerPoint's list styles through the presentation's defaults, master text styles, master and layout placeholders, the shape; Word's document defaults, table, paragraph, numbering and character styles) said as `style` properties; slides' backgrounds, shapes' fills, outlines, effects and bodies; summaries grouped by look; standalone copies of shapes (placeholders baked) for `copy` and `--like` |
 | `web/` | HTML and CSS: a forgiving HTML parser (implied end tags and `<html>`/`<body>`, entities, raw `<style>`, inline `<svg>`), CSS tokens, rules, `@media`, nesting and selectors with specificity, the cascade over a browser's style sheet (after WebKit's `html.css`), the document's theme sheet and the page's, computed values (custom properties, `calc()`, units, shorthands, all CSS color forms, theme colors kept as references); boxes laid out by [Taffy](https://github.com/DioxusLabs/taffy) 0.16 (MIT: block, flexbox, grid, absolute positioning) with inline text broken into lines by the fonts docu renders with (Chinese, Japanese and Korean breaks, `keep-all`), tables as grids of cells; the layout made into slide shapes (`to_pptx.rs`), Word paragraphs and tables (`to_docx.rs`) or cells (`to_xlsx.rs`). The layout is checked against Chromium's on three pages (67 boxes, within 1.5 px) |
 | `render/html_out.rs` | slides, Word bodies and cell ranges as HTML and CSS: shapes absolutely placed through groups, layouts and masters, their looks (fills, gradients, outlines, rounded corners, shadows, geometry as `clip-path`, text bodies as padding and paragraphs, bullets as nested lists) as CSS, repeated looks as classes |
+| `render/page_html.rs` | `render -o OUT.html`, from every format: each page as inline SVG (Typst's, rhwp's for Hangul) with its text over it, transparent, to select and search; letters, clips and pictures defined once for all pages; links; no scripts (a content security policy); a sheet per page in print |
 | `render/` | rendering: the document as Typst source, laid out and drawn by the Typst library (0.15.1, as in the typst add-on): Word's line metrics (OS/2 ascent and descent), spacing, tabs, lists, tables, headers and footers, footnotes, floating shapes; PowerPoint's placeholders, text styles, autofit, preset shapes (LibreOffice's `presetShapeDefinitions.xml`); Excel's column widths, number formats, fills, borders, merges; charts (bar, column, line, area, pie, doughnut, scatter, radar, combinations; Excel's axis scaling); `.doc`/`.xls`/`.ppt` through their conversions |
 
 ## How it is built
@@ -219,7 +221,10 @@ cells, shared formulas, a theme, a master and layouts); `tests/legacy` holds Lib
 - HTML: no floats with text flowing around them, web fonts, filters or animations; a picture in
   the middle of a line of text is left out (give it its own line or a flex row); `inline-block`
   boxes among text become text; in Word, side-by-side boxes (flex, grid) come out one after
-  another; `docu html` is for `.pptx`, `.docx` and `.xlsx`.
+  another; `docu html` is for `.pptx`, `.docx` and `.xlsx` (`render -o OUT.html`, to look at, is for
+  every format; a Hangul document's letters there are drawn with the reader's fonts).
+- SmartArt's and charts' text is drawn but not found by `find`; a layout's or master's own text is read
+  and replaced (`--in 'layout[NAME]'`), not otherwise edited.
 - Looks: `look` and `--like` read `.pptx`, `.docx` and `.xlsx` (convert the others first); a table
   style's own cell fills and text in PowerPoint are not part of a cell's look; `copy` does not copy
   between files, nor SmartArt or OLE objects (duplicate their slide).

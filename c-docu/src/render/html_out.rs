@@ -300,12 +300,16 @@ impl<'a> Out<'a> {
             if let (Some((mp, md)), Some((_, ld))) = (sc.master.as_ref(), sc.layout.as_ref()) {
                 if show(ld) {
                     let rels = p.pkg.rels(mp).unwrap_or_else(|_| slide.rels.clone());
-                    top.extend(self.shapes_of(si, sc, md, &rels, Some("master"), filter)?);
+                    let mut md = md.clone();
+                    crate::dml::set_slide_number(&mut md.root, p.slide_number(si));
+                    top.extend(self.shapes_of(si, sc, &md, &rels, Some("master"), filter)?);
                 }
             }
             if let Some((lp, ld)) = sc.layout.as_ref() {
                 let rels = p.pkg.rels(lp).unwrap_or_else(|_| slide.rels.clone());
-                top.extend(self.shapes_of(si, sc, ld, &rels, Some("layout"), filter)?);
+                let mut ld = ld.clone();
+                crate::dml::set_slide_number(&mut ld.root, p.slide_number(si));
+                top.extend(self.shapes_of(si, sc, &ld, &rels, Some("layout"), filter)?);
             }
         }
         top.extend(self.shapes_of(si, sc, &slide.doc, &slide.rels, None, filter)?);

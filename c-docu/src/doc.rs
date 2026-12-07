@@ -209,6 +209,16 @@ impl AnyDoc {
         }
     }
 
+    /// Where the last `replace` left matches as they were (in fields: slide and page numbers,
+    /// dates).
+    pub fn left(&self) -> &[String] {
+        match self {
+            AnyDoc::Docx(d) => &d.left,
+            AnyDoc::Pptx(d) => &d.left,
+            _ => &[],
+        }
+    }
+
     pub fn set(&mut self, addr: &str, value: &str) -> Result<String> {
         match self {
             AnyDoc::Docx(d) => d.set_text(addr, value),

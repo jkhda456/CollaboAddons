@@ -434,6 +434,7 @@ docu new deck.pptx "Launch Review" "October 2026"   # 16:9, a title slide; layou
 docu render report.docx -o report.pdf
 docu render deck.pptx -o slides.png --pages 2-4 --ppi 96    # slides-2.png … (or 'p{p}.png')
 docu render book.xlsx -o sheets.png                          # one page per sheet with content
+docu render deck.pptx -o deck.html     # one file for a browser: the pages as they look, from any format
 docu convert report.docx report.md     # Markdown (headings, lists, tables); also .txt .json
 docu convert book.xlsx sales.csv --sheet Sales
 ```
@@ -443,6 +444,25 @@ footnotes, lists, shapes, pictures, charts — with metric-compatible fonts when
 there (Carlito for Calibri, Caladea for Cambria, Liberation for Arial/Times New Roman/Courier New,
 Nanum for Korean), so line breaks fall where Office puts them. Look at the PNGs to check layout;
 do not promise pixel-identical output to Office. Warnings name what was not drawn exactly.
+
+`render -o OUT.html` is for people to look at: every page drawn as in the PDF, pictures inside the
+file, its text selectable and searchable, page N at `OUT.html#pN`, each page a sheet when printed.
+To change a slide or a page as HTML, use `docu html` (above) instead.
+
+### When a render shows something `read` or `find` does not
+
+The file is fine; look at what the text is before searching its XML:
+
+- `layout[NAME].sh2.p1 … (shows on s3-4)`: a layout (or `master`) draws it on those slides. `read`
+  lists such text after the slides, `find` with the matches; change it, for all its slides, with
+  `docu replace FILE OLD NEW --in 'layout[NAME]'`.
+- `{field=slide number}`, `{field=date, drawn as …}`, Word's `{field=PAGE}`: worked out when the page is
+  drawn. `replace` leaves fields as they are and says so; `set ADDR TEXT` puts text in their place.
+- `{hidden}`, `{off the slide}`: in the file, not drawn.
+- Words in a picture (a screenshot, a logo) are not text: `find` cannot see them; `docu image FILE
+  s4.sh6 NEW.png` swaps the picture. A picture's `{alt=…}` is not drawn.
+- Each line of a title is often its own paragraph: search for one line's words.
+- An old image: `render` names the files it wrote (`slides-04.png`) — open those.
 
 ## Pitfalls
 

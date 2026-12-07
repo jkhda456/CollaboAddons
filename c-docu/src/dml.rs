@@ -29,6 +29,12 @@ impl Dialect for Dml {
     fn unsplittable(&self, run: &Element) -> bool {
         run.is(A, "fld")
     }
+    fn plain_run(&self, run: &mut Element) {
+        let mut r = Element::new(&run.qualify("r"), A);
+        r.children = std::mem::take(&mut run.children);
+        r.children.retain(|n| n.as_element().map(|e| e.is(A, "rPr") || e.is(A, "t")).unwrap_or(false));
+        *run = r;
+    }
     fn new_text(&self, run: &Element, text: &str) -> Element {
         let mut t = Element::new(&run.qualify("t"), A);
         t.set_text(text);
@@ -90,6 +96,48 @@ impl Dialect for Dml {
         }
         parent.children.splice(run..=run, new_nodes);
     }
+}
+
+/// The fields (`a:fld`) of a paragraph: the characters they show, and what they are.
+pub fn fields(p: &Element) -> Vec<(usize, usize, String)> {
+    crate::text::segments(&Dml, p)
+        .iter()
+        .filter_map(|s| {
+            let run = crate::text::at(p, &s.run);
+            run.is(A, "fld").then(|| (s.start, s.end(), run.attr_ns(crate::xml::NONE, "type").unwrap_or("").to_string()))
+        })
+        .collect()
+}
+
+/// What a field shows now, when that is not what the file holds for it: the slide's number, the
+/// day's date.
+pub fn field_text(kind: &str, slide_number: i64) -> Option<String> {
+    if kind == "slidenum" {
+        return Some(slide_number.to_string());
+    }
+    if kind.starts_with("datetime") {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let (y, m, d) = crate::numfmt::civil_from_days(secs.div_euclid(86400));
+        return Some(format!("{y}-{m:02}-{d:02}"));
+    }
+    None
+}
+
+/// Gives the slide-number fields under `root` the number `n`; whether any held another.
+pub fn set_slide_number(root: &mut Element, n: i64) -> bool {
+    let n = n.to_string();
+    let mut changed = false;
+    root.walk_mut(&mut |e: &mut Element| {
+        if e.is(A, "fld") && e.attr_ns(crate::xml::NONE, "type") == Some("slidenum") {
+            if let Some(t) = e.child_mut(A, "t") {
+                if t.text() != n {
+                    t.set_text(&n);
+                    changed = true;
+                }
+            }
+        }
+    });
+    changed
 }
 
 pub const RPR_ORDER: &[&str] = &[

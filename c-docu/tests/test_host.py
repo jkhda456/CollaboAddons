@@ -45,6 +45,113 @@ def only_within(old, new, tag):
     return old.find(f"</{tag}>", start) == end
 
 
+def rezip(src, dst, change):
+    """A copy of a package with some parts changed: change is {name: function of its text}."""
+    with zipfile.ZipFile(src) as a, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as b:
+        for n in a.namelist():
+            data = a.read(n)
+            b.writestr(n, change[n](data.decode()).encode() if n in change else data)
+
+
+def html_text(path):
+    """The text over the pages of `docu render -o x.html`, one string a page."""
+    t = open(path, encoding="utf-8").read()
+    pages = []
+    for sec in re.findall(r'<section class="page.*?</section>', t, re.S):
+        g = sec[sec.rindex('<g class="text">'):]
+        lines = [re.sub(r"<[^>]*>", "", x) for x in re.findall(r"<text .*?</text>", g, re.S)]
+        pages.append("\n".join(lines).replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"').replace("&amp;", "&"))
+    return t, pages
+
+
+def shown(w, f):
+    """That `read` and `find` say what a render shows: slide and page numbers, text a layout draws,
+    hidden shapes; and that an edit there changes both or says it did not."""
+    sp = ('<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="{name}"{hid}/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="{x}" y="6000000"/>'
+          '<a:ext cx="3000000" cy="400000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>'
+          '<a:p>{p}</a:p></p:txBody></p:sp>')
+    num = '<a:r><a:rPr lang="en-US"/><a:t>No. </a:t></a:r><a:fld id="{{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}}" type="slidenum"><a:rPr lang="en-US"/><a:t>57</a:t></a:fld>'.replace("{{", "{").replace("}}", "}")
+
+    def add(*shapes):
+        return lambda t: t.replace("</p:spTree>", "".join(shapes) + "</p:spTree>")
+    run = "<a:r><a:rPr lang=\"en-US\"/><a:t>%s</a:t></a:r>"
+    rezip(f("deck.pptx"), f("sh.pptx"), {
+        "ppt/slides/slide1.xml": add(sp.format(id=90, name="num", hid="", x=100000, p=num)),
+        "ppt/slides/slide2.xml": add(sp.format(id=90, name="num", hid="", x=100000, p=num), sp.format(id=91, name="ghost", hid=' hidden="1"', x=100000, p=run % "Unseen words"),
+                                     sp.format(id=92, name="aside", hid="", x=20000000, p=run % "Parked")),
+        "ppt/slideLayouts/slideLayout2.xml": add(sp.format(id=90, name="band", hid="", x=4000000, p=run % "Layout band 2023")),
+    })
+    shutil.copyfile(f("sh.pptx"), f("sh0.pptx"))
+    st, out = host(["read", "sh.pptx"], w)
+    check("read: a slide number as it shows", st == 0 and "p1 {field=slide number}: No. 1\n" in out and "p1 {field=slide number}: No. 2\n" in out and "57" not in out, out)
+    check("read: hidden shapes and ones off the slide say so", "{name=ghost} {hidden}" in out and "{name=aside} {off the slide}" in out, out)
+    check("read: what a layout draws on its slides", re.search(r"layout\[Title and Content\] \(layout\) \{shows on=s2[^}]*\}\n  layout\[Title and Content\]\.sh\d+\.p1: Layout band 2023", out), out)
+    st, out = host(["find", "sh.pptx", "Layout band"], w)
+    check("find: in what a layout draws", st == 0 and "layout[Title and Content].sh" in out and "(shows on s2" in out and "1 match" in out, out)
+    st, out = host(["render", "sh.pptx", "-o", "sh.html"], w)
+    t, pages = html_text(f("sh.html"))
+    check("a render shows what read says", st == 0 and "No. 1" in pages[0] and "No. 2" in pages[1] and "Layout band 2023" in pages[1] and "Unseen" not in t, pages[:2])
+    st, out = host(["set", "sh.pptx", "s1.notes" if "s1.notes" in out else "s1.sh1.p1", "Other"], w)
+    check("slides not edited keep the number they hold", st == 0 and changed_parts(f("sh0.pptx"), f("sh.pptx")) == ["ppt/slides/slide1.xml"], changed_parts(f("sh0.pptx"), f("sh.pptx")))
+    st, out = host(["replace", "sh.pptx", "2", "8", "--in", "s2.sh[num]"], w)
+    check("replace: a field is left, and said so", st != 0 and "no match" in out and "left as it is in s2.sh" in out, out)
+    st, out = host(["replace", "sh.pptx", "2023", "2024"], w)
+    check("replace: text a layout draws is named", st == 0 and "not changed in layout[Title and Content]" in out, out)
+    st, out = host(["replace", "sh.pptx", "2023", "2025", "--in", "layout[Title and Content]"], w)
+    check("replace --in a layout", st == 0 and "Layout band 2025" in read_member(f("sh.pptx"), "ppt/slideLayouts/slideLayout2.xml"), out)
+    st, out = host(["set", "sh.pptx", "s2.sh[num].p1", "Two"], w)
+    xml = read_member(f("sh.pptx"), "ppt/slides/slide2.xml")
+    st2, out2 = host(["render", "sh.pptx", "-o", "sh.html"], w)
+    check("set over a field: text in its place", st == 0 and "slidenum" not in xml and ">Two<" in xml and "Two" in html_text(f("sh.html"))[1][1], out + xml[-900:])
+    st, out = host(["slide", "sh.pptx", "dup", "1"], w)
+    st, out = host(["slide", "sh.pptx", "hide", "2"], w)
+    st, out = host(["slide", "sh.pptx", "list"], w)
+    st2, out2 = host(["read", "sh.pptx", "s2"], w)
+    check("slide list: hidden slides; a copy's own number", st == 0 and "s2 " in out and "(hidden)" in out and "slide number}: No. 2\n" in out2, out + out2)
+    # Word: page numbers.
+    shutil.copyfile(f("report.docx"), f("sh.docx"))
+    st, out = host(["read", "sh.docx", "p6", "ftr1"], w)
+    check("read: a page number is a field", "p6 {field=PAGE}" in out and "ftr1.p1 {field=PAGE}: Page 1" in out, out)
+    st, out = host(["replace", "sh.docx", "1", "99", "--in", "ftr1.p1"], w)
+    check("replace: a page number is left, and said so", st != 0 and "left as it is in ftr1.p1" in out, out)
+    for addr, text, part in (("ftr1.p1", "Footer text", "word/footer1.xml"), ("p6", "Plain words", "word/document.xml")):
+        st, out = host(["set", "sh.docx", addr, text], w)
+        xml = read_member(f("sh.docx"), part)
+        check(f"set over a page number ({addr}): text in its place", st == 0 and text in xml and " PAGE " not in xml, out)
+    st, out = host(["render", "sh.docx", "-o", "sh.html"], w)
+    page = html_text(f("sh.html"))[1][0].splitlines()
+    check("a render shows the text set there", "Footer text" in page and "Plain words" in page, page)
+    for d in ("sh.pptx", "sh.docx"):
+        check(f"{d}: a sound package", not package_problems(f(d)), package_problems(f(d)))
+
+
+def rendered_html(w, f):
+    """`render -o x.html`: one file to look at, from every format."""
+    for src, words in (("report.docx", ["Annual Report", "sleepy cat"]), ("book.xlsx", ["Revenue"]), ("deck.pptx", ["Quarterly"]), ("report.doc", ["sleepy cat"]),
+                       ("book.xls", ["Revenue"]), ("deck.ppt", ["Key points"])):
+        st, out = host(["render", src, "-o", f"rh-{src}.html"], w)
+        if st != 0:
+            check(f"render {src} as HTML", False, out)
+            continue
+        t, pages = html_text(f(f"rh-{src}.html"))
+        ids = re.findall(r' id="([^"]+)"', t)
+        check(f"render {src} as HTML: one page file, its text to select", t.startswith("<!DOCTYPE html>") and pages and all(x in "\n".join(pages) for x in words)
+              and len(ids) == len(set(ids)) and "<script" not in t and not re.search(r'(href|src)="(?!data:|#|https?:|mailto:)', t), (words, "\n".join(pages)[:500]))
+    st, out = host(["render", "deck.pptx", "-o", "rh.html", "--pages", "2"], w)
+    t, pages = html_text(f("rh.html"))
+    check("render as HTML: --pages", st == 0 and len(pages) == 1 and 'id="p2"' in t, out)
+    st, out = host(["convert", "report.docx", "rc.html"], w)
+    check("convert to HTML", st == 0 and html_text(f("rc.html"))[1], out)
+    rezip(f("report.docx"), f("js.docx"), {"word/_rels/document.xml.rels": lambda t: t.replace("https://example.com/", "javascript:alert(1)")})
+    st, out = host(["render", "js.docx", "-o", "js.html"], w)
+    t, _ = html_text(f("js.html"))
+    check("render as HTML: no script from a document's links", st == 0 and "javascript" not in t and "default-src 'none'" in t, out)
+    st, out = host(["render", "deck.pptx", "-o", "rp.pdf", "--pages", "2"], w)
+    check("render PDF: --pages", st == 0 and open(f("rp.pdf"), "rb").read(5) == b"%PDF-", out)
+    st, out = host(["render", "deck.pptx", "-o", "rp2.pdf", "--pages", "99"], w)
+    check("render PDF: no such pages", st != 0 and "no such pages" in out and not os.path.exists(f("rp2.pdf")), out)
+
+
 def package_problems(path):
     """Relationships to parts the package lacks, and content type overrides for them."""
     import posixpath
@@ -515,6 +622,10 @@ def main():
     check("an EMF picture is drawn", st == 0 and st2 == 0 and "2.6x2.6cm" in out and 5000 < green < 8000, (out, out2, green))
     st, out = host(["render", "report.docx", "-o", "r.pdf"], w)
     check("render PDF", st == 0 and open(f("r.pdf"), "rb").read(5) == b"%PDF-", out)
+    rendered_html(w, f)
+    w2 = workdir("docu-shown-")
+    fixtures(w2)
+    shown(w2, lambda n: os.path.join(w2, n))
     return summary()
 
 

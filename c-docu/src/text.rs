@@ -49,6 +49,9 @@ pub trait Dialect {
     fn unsplittable(&self, _run: &Element) -> bool {
         false
     }
+    /// Makes a field (an `unsplittable` run) a plain run holding what it shows: its text is about
+    /// to be written over, and a field would go on showing its own.
+    fn plain_run(&self, _run: &mut Element) {}
     /// A text element for `text`, made like `like` (a sibling text element) when given.
     fn new_text(&self, run: &Element, text: &str) -> Element;
     /// A new run holding `text`, for an empty paragraph.
@@ -175,6 +178,20 @@ pub fn replace_range(d: &dyn Dialect, para: &mut Element, from: usize, to: usize
     }
     if from == to && with.is_empty() {
         return Ok(false);
+    }
+    let fields: Vec<Vec<usize>> = segs
+        .iter()
+        .filter(|s| if from == to { s.start < from && from < s.end() } else { s.start < to && s.end() > from })
+        .map(|s| s.run.clone())
+        .filter(|r| d.unsplittable(at(para, r)))
+        .collect();
+    if !fields.is_empty() {
+        for r in &fields {
+            d.plain_run(at_mut(para, r));
+        }
+        if !fields.iter().any(|r| d.unsplittable(at(para, r))) {
+            return replace_range(d, para, from, to, with);
+        }
     }
     if segs.is_empty() {
         let mut run = d.new_run(para, "");

@@ -13,6 +13,109 @@ use std::collections::HashMap;
 
 pub struct Wml;
 
+/// The fields whose result Word works out each time it lays the document out (or opens it),
+/// whatever the file holds for them.
+const COMPUTED: &[&str] = &["PAGE", "NUMPAGES", "SECTIONPAGES", "SECTION", "DATE", "TIME"];
+
+/// A field of a paragraph: what it is (`PAGE`), the characters of its result, and what makes it
+/// a field — its marks (paths of `w:fldChar` and `w:instrText`) or its `w:fldSimple`.
+struct Field {
+    kind: String,
+    start: usize,
+    end: usize,
+    marks: Vec<Vec<usize>>,
+    simple: Option<Vec<usize>>,
+}
+
+/// A paragraph's computed fields.
+fn computed_fields(para: &Element) -> Vec<Field> {
+    struct Walk {
+        segs: Vec<text::Seg>,
+        pos: usize,
+        open: Vec<(String, Option<usize>, Vec<Vec<usize>>)>,
+        out: Vec<Field>,
+    }
+    fn name(code: &str) -> String {
+        code.split_whitespace().next().unwrap_or("").to_ascii_uppercase()
+    }
+    fn walk(w: &mut Walk, el: &Element, path: &mut Vec<usize>) {
+        for (i, n) in el.children.iter().enumerate() {
+            let Some(c) = n.as_element() else { continue };
+            path.push(i);
+            if Wml.is_run(c) {
+                for (k, m) in c.children.iter().enumerate() {
+                    let Some(x) = m.as_element() else { continue };
+                    let mut here = path.clone();
+                    here.push(k);
+                    if x.is(W, "fldChar") {
+                        match x.own("fldCharType") {
+                            Some("begin") => w.open.push((String::new(), None, vec![here])),
+                            Some("separate") => {
+                                let pos = w.pos;
+                                if let Some(f) = w.open.last_mut() {
+                                    f.1 = Some(pos);
+                                    f.2.push(here);
+                                }
+                            }
+                            Some("end") => {
+                                if let Some((code, start, mut marks)) = w.open.pop() {
+                                    marks.push(here);
+                                    w.out.push(Field { kind: name(&code), start: start.unwrap_or(w.pos), end: w.pos, marks, simple: None });
+                                }
+                            }
+                            _ => {}
+                        }
+                    } else if x.is(W, "instrText") {
+                        if let Some(f) = w.open.last_mut() {
+                            f.0.push_str(&x.text());
+                            f.2.push(here);
+                        }
+                    } else if let Some(s) = w.segs.iter().rev().find(|s| s.run == *path && s.inner.first() == Some(&k)) {
+                        w.pos = s.end();
+                    }
+                }
+            } else if Wml.descend(c) {
+                let start = w.pos;
+                walk(w, c, path);
+                if c.is(W, "fldSimple") {
+                    let kind = name(c.own("instr").unwrap_or(""));
+                    w.out.push(Field { kind, start, end: w.pos, marks: Vec::new(), simple: Some(path.clone()) });
+                }
+            }
+            path.pop();
+        }
+    }
+    let mut w = Walk { segs: text::segments(&Wml, para), pos: 0, open: Vec::new(), out: Vec::new() };
+    walk(&mut w, para, &mut Vec::new());
+    w.out.retain(|f| COMPUTED.contains(&f.kind.as_str()));
+    w.out
+}
+
+/// Before the characters [from, to) are written over: computed fields whose result is among them
+/// stop being fields (their result stays, as text), or they would go on showing their own.
+fn plain_fields(para: &mut Element, from: usize, to: usize) {
+    let mut simple: Vec<Vec<usize>> = Vec::new();
+    for f in computed_fields(para) {
+        let hit = if f.start == f.end { f.start >= from && f.start <= to && from < to } else { f.start < to && f.end > from };
+        if !hit {
+            continue;
+        }
+        for m in &f.marks {
+            let (k, run) = m.split_last().unwrap();
+            at_mut(para, run).children[*k] = Node::Other(String::new());
+        }
+        simple.extend(f.simple);
+    }
+    // A w:fldSimple's runs in its place; the last first, so the paths before it stay right.
+    simple.sort();
+    for path in simple.iter().rev() {
+        let (k, up) = path.split_last().unwrap();
+        let parent = at_mut(para, up);
+        let kids = parent.children[*k].as_element_mut().map(|e| std::mem::take(&mut e.children)).unwrap_or_default();
+        parent.children.splice(*k..=*k, kids);
+    }
+}
+
 impl Dialect for Wml {
     fn is_run(&self, e: &Element) -> bool {
         e.is(W, "r")
@@ -230,6 +333,8 @@ pub struct Docx {
     pub rels: Rels,
     pub kind: &'static str,
     pub warnings: Vec<String>,
+    /// Where the last `replace` left matches as they were: in page numbers and dates.
+    pub left: Vec<String>,
 }
 
 /// What an address names.
@@ -254,7 +359,7 @@ impl Docx {
         };
         let doc = pkg.xml(main)?;
         let rels = pkg.rels(main)?;
-        let mut d = Docx { pkg, parts: vec![Part { name: main.to_string(), doc }], stories: Vec::new(), styles: Vec::new(), rels, kind, warnings: Vec::new() };
+        let mut d = Docx { pkg, parts: vec![Part { name: main.to_string(), doc }], stories: Vec::new(), styles: Vec::new(), rels, kind, warnings: Vec::new(), left: Vec::new() };
         d.load_stories()?;
         d.load_styles();
         Ok(d)
@@ -542,6 +647,11 @@ impl Docx {
                 if p.textbox {
                     it.place = Some("text box".into());
                 }
+                for f in computed_fields(el) {
+                    if !it.extra.iter().any(|(k, v)| k == "field" && *v == f.kind) {
+                        it.extra.push(("field".into(), f.kind));
+                    }
+                }
                 if let Some(ppr) = el.child(W, "pPr") {
                     if let Some(st) = ppr.child(W, "pStyle").and_then(|s| s.val()) {
                         it.style = Some(self.style_name(st));
@@ -613,6 +723,7 @@ impl Docx {
             _ => None,
         };
         let paras = self.search_paras(&scope_t, scope_t.is_some());
+        self.left.clear();
         let mut done = Vec::new();
         let mut count = 0;
         // Fallback copies follow the listed paragraph they mirror: replace them the same way,
@@ -624,12 +735,20 @@ impl Docx {
                 ms.retain(|(s, e, _)| *s >= a && *e <= b);
             }
             let mut chosen = Vec::new();
+            let fields = if ms.is_empty() { Vec::new() } else { computed_fields(self.para_el(&p)) };
             for m in ms {
                 if p.index != 0 {
                     count += 1;
                 }
                 if nth.map(|n| n == count && p.index != 0).unwrap_or(true) {
-                    chosen.push(m);
+                    if fields.iter().any(|f| m.0 < f.end && m.1 > f.start) {
+                        if p.index != 0 {
+                            let addr = self.para_addr(&p);
+                            self.left.push(addr);
+                        }
+                    } else {
+                        chosen.push(m);
+                    }
                 }
             }
             if chosen.is_empty() {
@@ -661,6 +780,7 @@ impl Docx {
                 let el = self.para_mut(p);
                 let len = text::text_of(&Wml, el).chars().count();
                 let (a, b) = range.unwrap_or((0, len));
+                plain_fields(el, a, b.min(len));
                 let lines: Vec<&str> = if range.is_none() { value.split("\n\n").collect() } else { vec![&value] };
                 text::replace_range(&Wml, el, a, b.min(len), lines[0])?;
                 if lines.len() > 1 {

@@ -1,5 +1,5 @@
 //! Rendering: a document becomes Typst markup (pages, positioned shapes, tables, runs with their
-//! fonts), which the Typst library lays out and exports as PDF, PNG or SVG.
+//! fonts), which the Typst library lays out and exports as PDF, PNG, SVG or a page of HTML.
 
 pub mod typ;
 pub mod world;
@@ -11,6 +11,7 @@ mod hwp;
 pub mod html_out;
 mod images;
 pub mod look;
+mod page_html;
 pub(crate) mod office;
 mod pptx;
 mod shapes;
@@ -25,6 +26,8 @@ pub struct Options {
     /// 1-based page ranges.
     pub pages: Option<Vec<(usize, usize)>>,
     pub ppi: f64,
+    /// What an HTML page is called (the document's file name).
+    pub title: String,
     /// Also write the generated Typst source next to the output.
     pub keep_typst: bool,
 }
@@ -105,7 +108,7 @@ pub fn parse_pages(s: &str) -> Result<Vec<(usize, usize)>> {
     Ok(v)
 }
 
-/// Renders to `out` (by its extension: .pdf, .png, .svg, .typ); returns the files written.
+/// Renders to `out` (by its extension: .pdf, .png, .svg, .html, .typ); returns the files written.
 pub fn render(doc: &AnyDoc, out: &str, opts: &Options) -> Result<(Vec<String>, Vec<String>)> {
     let ext = out.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     if let AnyDoc::Hwp(h) = doc {
@@ -154,21 +157,27 @@ pub fn render(doc: &AnyDoc, out: &str, opts: &Options) -> Result<(Vec<String>, V
         None => true,
         Some(r) => r.iter().any(|(a, b)| i + 1 >= *a && i + 1 <= *b),
     };
+    let pages: Vec<usize> = (0..n).filter(|i| wanted(*i)).collect();
+    if pages.is_empty() {
+        return Err(err(format!("no such pages (the document has {n})")));
+    }
     match ext.as_str() {
+        "html" | "htm" => {
+            let drawn: Vec<page_html::Page> = pages.iter().map(|&i| page_html::page(&document.pages()[i], i + 1)).collect();
+            std::fs::write(out, page_html::file(&opts.title, drawn)).map_err(|e| err(format!("{out}: {e}")))?;
+            written.push(out.to_string());
+        }
         "pdf" => {
             let ranges = opts.pages.as_ref().map(|r| {
                 PageRanges::new(r.iter().map(|(a, b)| std::num::NonZeroUsize::new(*a)..=if *b == usize::MAX { None } else { std::num::NonZeroUsize::new(*b) }).collect())
             });
-            let options = typst_pdf::PdfOptions { page_ranges: ranges, ..Default::default() };
+            // Typst tags whole documents only.
+            let options = typst_pdf::PdfOptions { tagged: ranges.is_none(), page_ranges: ranges, ..Default::default() };
             let pdf = typst_pdf::pdf(&document, &options).map_err(|e| err(format!("PDF export failed: {}", e.iter().map(|d| d.message.to_string()).collect::<Vec<_>>().join("; "))))?;
             std::fs::write(out, pdf).map_err(|e| err(format!("{out}: {e}")))?;
             written.push(out.to_string());
         }
         "png" | "svg" => {
-            let pages: Vec<usize> = (0..n).filter(|i| wanted(*i)).collect();
-            if pages.is_empty() {
-                return Err(err(format!("no such pages (the document has {n})")));
-            }
             for &i in &pages {
                 let path = page_path(out, i + 1, pages.len() > 1 || out.contains("{p}"), n);
                 let page = &document.pages()[i];
@@ -183,7 +192,7 @@ pub fn render(doc: &AnyDoc, out: &str, opts: &Options) -> Result<(Vec<String>, V
                 written.push(path);
             }
         }
-        _ => return Err(err(format!("render writes .pdf, .png, .svg or .typ, not {out:?}"))),
+        _ => return Err(err(format!("render writes .pdf, .png, .svg, .html or .typ, not {out:?}"))),
     }
     Ok((written, warnings))
 }

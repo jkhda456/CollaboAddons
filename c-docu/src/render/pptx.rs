@@ -657,14 +657,8 @@ impl<'a> Conv<'a> {
                         }
                         let mut t = r.child(A, "t").map(|t| t.text()).unwrap_or_default();
                         if r.local() == "fld" {
-                            match attr(r, "type") {
-                                Some("slidenum") => t = (si + 1).to_string(),
-                                Some(d) if d.starts_with("datetime") => {
-                                    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-                                    let (y, m, dd) = crate::numfmt::civil_from_days(secs.div_euclid(86400));
-                                    t = format!("{y}-{m:02}-{dd:02}");
-                                }
-                                _ => {}
+                            if let Some(v) = crate::dml::field_text(attr(r, "type").unwrap_or(""), self.p.slide_number(si)) {
+                                t = v;
                             }
                         }
                         let e = self.run_expr(&t, &rp, ctx, font_scale);

@@ -278,7 +278,8 @@ fn arc(cmds: &mut Vec<Cmd>, cur: (f64, f64), wr: f64, hr: f64, st: f64, sw: f64)
             t1 += std::f64::consts::TAU;
         }
     }
-    let n = ((t1 - t0).abs() / std::f64::consts::FRAC_PI_2).ceil().max(1.0) as usize;
+    // A quarter turn is one curve, whichever way its last digit was rounded.
+    let n = ((t1 - t0).abs() / std::f64::consts::FRAC_PI_2 - 1e-9).ceil().max(1.0) as usize;
     let step = (t1 - t0) / n as f64;
     let k = 4.0 / 3.0 * (step / 4.0).tan();
     let mut a = t0;
