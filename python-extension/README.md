@@ -92,6 +92,29 @@ speakeasy's `unicorn==1.0.2`, androidemu's `==2.1.2`; `pip install --only-binary
 the setting for one command. Each version runs what its own PyPI wheel runs, alike
 (`tests/checks/unicorn_check.py`); pip installing one into site-packages replaces the 2.1.4 there.
 
+And **shims** of the other compiled packages, for a virtual environment without the system's
+site-packages (`python3 -m venv`, which has pip alone) and for a build's isolated environment:
+numpy, Pillow, LIEF, lxml, cryptography and rpds-py, and the Python image's pydantic-core and jiter.
+A shim is a wheel of the package's `.dist-info` alone — its version, its requirements, its console
+scripts, its licenses — and a `.pth` that has `/usr/lib/python3.13/_collabo_shim.py` find its
+top-level modules (numpy, `PIL`, `rpds`, ...) where the system has them installed: the code is not
+copied, so the eight are 131 KiB of the image, and an environment holds no copy of numpy either. In
+an environment, `pip install numpy` (without the network too: `--no-index`) installs the 2.5.4
+installed, `pip list` and `pip check` see it, its console scripts are the environment's, and
+`pip install cryptography` brings cffi and pycparser from their real wheels above; a build whose
+`pyproject.toml` asks for numpy gets it, with its headers (`numpy.get_include()`). Only what was
+installed there is linked — numpy's shim alone gives no `lief` — and `pip uninstall` takes it away
+again; a package of the same name the environment installs for real is found first. The modules
+are read from the boot image as the engine serves it, read-only (`/run/collabo/images/usr/lib/…`;
+site-packages when the images are unpacked, `COLLABO_IMAGE_SHARE=off`), so a pip that replaces the
+system's copy with its shim — `pip install --force-reinstall numpy` outside an environment — leaves
+numpy working. A shim is no package to take to another machine: it works here, with the add-on.
+`/etc/pip.conf` has the eight from wheels only, as unicorn: PyPI's sdist of a higher version (numpy
+2.5.5) would win over the shim otherwise, and none of them builds here; a requirement the installed
+version does not meet (`numpy<2`) is then "no matching distribution (from versions: 2.5.4)" at
+once, outside an environment too, where pip would have tried and failed to build PyPI's sources.
+Pure-Python packages (mcp and what it needs) have no shim: their wheels are PyPI's.
+
 And `collabo-config-site.pth` in site-packages: with the build-tools add-on's
 `/usr/share/config.site` there, every Python process sets `CONFIG_SITE` to it (unless it is set
 already), and so the builds pip starts, and the `configure` scripts they run, read it whatever
@@ -126,7 +149,7 @@ asks for `python: false`): the add-on is an overlay over it that adds the packag
 `/usr/lib/python3.13/site-packages` and their console scripts to `/usr/bin`; the interpreter, the
 standard library, pip and the openai SDK are the image's own. The add-on's image is 96 MB (rpds-py,
 mcp and its wheels: 9 MB of it; unicorn 19 MB, most of it libunicorn.so.2, and its three wheels
-9.3 MB; the interpreter's headers 2.3 MB).
+9.3 MB; the interpreter's headers 2.3 MB; the shims 131 KiB).
 
 The guest must be able to load shared libraries, which upstream's cannot yet: the C library's
 `dlopen`, the engine's dynamic linker and an interpreter that uses them are `addons/mod/0019`–`0022`
@@ -245,8 +268,9 @@ Stages (`FORCE=stage,...` redoes them, `JOBS=N`):
 | `ctypes` | the interpreter's `_ctypes` from CPython's `Modules/_ctypes` (the python step's source) on cffi's libffi → `build/ctypes/lib-dynload`, scanned and checked to link as the packages' are; `_ctypes_test` beside it for the tests (`build/ctypes/test`), not installed |
 | `unicorn-src`, `unicorn`, `unicorn-2.0.1.post1-src`, `unicorn-2.0.1.post1`, `unicorn-1.0.3-src`, `unicorn-1.0.3` | `packages/unicorn`: Unicorn's sdist with its patches (TCI), then its CMake build (`libunicorn.so.2`, and the archives the tests' programs link) and the package; and its earlier minor lines for wheels (`build/unicorn/wheels`), each with the patches of its line: 2.0 with CMake, 1.0 with its Makefile (`libunicorn.so`) |
 | `wheels` | the `WHEELS` packages (cffi, pycparser, unicorn) as wheels → `build/wheels`: each one's installed version and the others its build leaves in `build/<name>/wheels/`, the modules and libraries checked as `install` checks them (`tools/make-wheels.py`) |
+| `shims` | a shim wheel of every installed package with compiled code (`Root-Is-Purelib: false`) that has no real wheel in `build/wheels`, of `build/site` and of the Python image's site-packages (`python/stage`) → `build/shims`; each must be in `etc/pip.conf`'s only-binary (`tools/make-shims.py`) |
 | `dev` | the interpreter's headers (`python/stage/usr/include/python3.13`) and `python-3.13.pc` (without `Libs.private`: the interpreter's own static libraries, at their build paths) → `build/dev`; not the `-embed` files (there is no libpython to link a program with) |
-| `cpio` | `out/python-extension.cpio` (with `build/wheels` in `/usr/share/python-wheels`, `etc/pip.conf`, `etc/collabo-config-site.pth` and `_ctypes` in `/usr/lib/python3.13/lib-dynload`), `out/licenses/` |
+| `cpio` | `out/python-extension.cpio` (with `build/wheels` and `build/shims` in `/usr/share/python-wheels`, `etc/pip.conf`, `etc/collabo-config-site.pth`, `etc/_collabo_shim.py` in `/usr/lib/python3.13` and `_ctypes` in `/usr/lib/python3.13/lib-dynload`), `out/licenses/` |
 
 Sources are pinned by sha256 in `sources.lock`. The packages' patches are in
 `packages/<name>/patches/`:
@@ -352,14 +376,16 @@ addons/python-extension/
   addon.json          its description (not bundled: an app takes it from out/)
   sources.lock        every download, with its sha256
   packages/           one folder per package: build.sh, patches/ (packages/README.md)
-  etc/pip.conf        /etc/pip.conf in the guest: pip's find-links, the wheels; unicorn from wheels only
+  etc/pip.conf        /etc/pip.conf in the guest: pip's find-links, the wheels; unicorn and the shims' from wheels only
   etc/collabo-config-site.pth   in site-packages: CONFIG_SITE for the configure scripts of Python's builds
+  etc/_collabo_shim.py          /usr/lib/python3.13: what a shim's .pth calls, to link the system's copy
   tools/
     lib.sh            shell helpers of build.sh and the packages' scripts
     wasm-pyext-cc     the C/C++ compilers for the guest (wasm-pyext-c++)
     dist-info.py      a package's .dist-info, from its source
     install-tree.py   the packages into one site-packages; each module checked to link
     make-wheels.py    built trees as wheels (/usr/share/python-wheels), checked the same way
+    make-shims.py     shim wheels of installed packages: their .dist-info and a .pth (/usr/share/python-wheels)
     fpcast-scan.py    the functions CPython would call as a type they do not have
     crates.py         the crates a Rust module carries, with their licenses (cargo metadata)
   tests/              run.sh, test_guest.py, checks/, expected/, samples/, reference.py,

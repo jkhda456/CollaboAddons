@@ -238,12 +238,12 @@ SUITES = {
 
 
 # Suites whose pytest is known to trap at its exit, after its summary (every result already printed):
-# jsonschema's. The trap is in the interpreter's last collection (Py_FinalizeEx, finalize_modules,
-# gc_collect_main: a GC slot called as another type), only with pytest's assertion rewriting and
-# only for some of its test modules (test_cli, test_types, test_validators: those that import
-# Draft202012Validator by name); not rpds-py's (its objects are not GC-tracked, so the collector
-# calls none of its functions). Not found yet; see docs/note.md (2026-10-20).
-EXIT_TRAP_KNOWN = {"jsonschema"}
+# none now. jsonschema's did (docs/note.md 2026-10-20): the interpreter's last collection
+# (Py_FinalizeEx, finalize_modules, gc_collect_main) called operator.methodcaller's tp_clear, which
+# CPython 3.13.14 declares void, as the int function its slot is; fixed in the guest's CPython
+# (python/patches/cpython-methodcaller-clear.patch, 2026-12-06). A runtime with an older python.cpio
+# still traps there.
+EXIT_TRAP_KNOWN = set()
 
 
 def lock_file(name):

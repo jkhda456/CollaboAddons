@@ -7,9 +7,12 @@
 # one). Packed as out/python-extension.cpio, an overlay over python.cpio: the packages in
 # /usr/lib/python3.13/site-packages, their console scripts in /usr/bin, and wheels of some of them
 # (cffi's versions, pycparser, unicorn's versions) in /usr/share/python-wheels, where /etc/pip.conf
-# has pip look for what a build's isolated environment or a package's pin needs, etc/collabo-config-site.pth (CONFIG_SITE for the
-# configure scripts Python's builds run), and the interpreter's _ctypes, which the python step
-# leaves out, in /usr/lib/python3.13/lib-dynload. README.md has the details.
+# has pip look for what a build's isolated environment or a package's pin needs, and there shims
+# of the other compiled packages (and of the Python image's): wheels of their .dist-info alone,
+# which link the system's copy into a virtual environment (/usr/lib/python3.13/_collabo_shim.py);
+# etc/collabo-config-site.pth (CONFIG_SITE for the configure scripts Python's builds run), and the
+# interpreter's _ctypes, which the python step leaves out, in /usr/lib/python3.13/lib-dynload.
+# README.md has the details.
 #
 # Needs the userspace step (musl with dlopen, compiler-rt, wasm-cc -shared: userspace/), the python
 # step (an interpreter linked for dynamic loading, its headers in python/stage, the host CPython
@@ -20,7 +23,7 @@
 #
 #   addons/python-extension/build.sh [PACKAGE...]   the packages to put in (default: all, in PACKAGES order)
 #   FORCE=stage[,stage]    redo those stages: libcxx host rust-std <package> <package>-src
-#                          fpcast-<package> install ctypes wheels dev cpio (the other versions'
+#                          fpcast-<package> install ctypes wheels shims dev cpio (the other versions'
 #                          of cffi and unicorn: cffi-1.17.1 ..., unicorn-1.0.3 unicorn-1.0.3-src ...)
 #   JOBS=N
 set -euo pipefail
@@ -248,6 +251,32 @@ if stage wheels "$B/wheels.done" "${tree_dones[@]}" "$PYEXT/tools/make-wheels.py
   redo cpio
 fi
 
+# ── shims: the other compiled packages, for a virtual environment, linked rather than copied ──────
+# A virtual environment without the system's site-packages has only pip, and a build's isolated
+# environment only what pip puts in it: `pip install numpy` there would take PyPI's sources, which
+# do not build here. Real wheels of these would double what the image carries (and copy the
+# package into each environment); a shim is a wheel of the package's .dist-info alone — version,
+# requirements, console scripts — and a .pth that has /usr/lib/python3.13/_collabo_shim.py find its
+# top-level modules where the system has them installed (tools/make-shims.py). For every installed
+# package with compiled code that has no real wheel here: this add-on's, and the Python image's
+# (pydantic-core and jiter, built into the interpreter: the shim links their Python half). pip.conf
+# must have each in only-binary, or a higher version's sdist on PyPI would win over its shim.
+SHIMS="$B/shims"
+shim_infos=()
+for info in "$SITE"/*.dist-info "$P/stage/usr/lib/python3.13/site-packages"/*.dist-info; do
+  grep -q '^Root-Is-Purelib: false' "$info/WHEEL" 2>/dev/null || continue
+  base="$(basename "$info" .dist-info)"
+  compgen -G "$WHL/$base-*.whl" > /dev/null && continue   # carried as a real wheel (stage wheels)
+  shim_infos+=("$info")
+done
+[[ "$(cat "$B/shims.txt" 2>/dev/null)" == "${shim_infos[*]}" ]] || { echo "${shim_infos[*]}" > "$B/shims.txt"; redo shims; }
+if stage shims "$B/shims.done" "$INSTALLED" "$B/wheels.done" "$PYEXT/tools/make-shims.py" "$PYEXT/etc/pip.conf" \
+     "${shim_infos[@]/%//METADATA}" "${shim_infos[@]/%//RECORD}"; then
+  "$HOSTPY" "$PYEXT/tools/make-shims.py" "$SHIMS" "$PYEXT/etc/pip.conf" "${shim_infos[@]}"
+  touch "$B/shims.done"
+  redo cpio
+fi
+
 # ── dev: what a build of an extension module in the guest reads ────────────────────────────────
 # The interpreter's headers, in /usr/include/python3.13 (sysconfig's INCLUDEPY), and its
 # pkg-config file (python3.pc, python-3.13.pc), as a distribution's python3-dev has them; numpy's
@@ -268,8 +297,8 @@ fi
 
 # ── cpio: the overlay ───────────────────────────────────────────────────────────────────────────
 CPIO="$PYEXT/out/python-extension.cpio"
-if stage cpio "$CPIO" "$INSTALLED" "$CT/.done" "$B/wheels.done" "$PYEXT/etc/pip.conf" "$PYEXT/etc/collabo-config-site.pth" \
-     "$DEV/.done"; then
+if stage cpio "$CPIO" "$INSTALLED" "$CT/.done" "$B/wheels.done" "$B/shims.done" "$PYEXT/etc/pip.conf" \
+     "$PYEXT/etc/collabo-config-site.pth" "$PYEXT/etc/_collabo_shim.py" "$DEV/.done"; then
   rm -rf "$PYEXT/out/licenses"; mkdir -p "$PYEXT/out/licenses"
   for info in "$SITE"/*.dist-info; do
     pkg="$(basename "$info" | cut -d- -f1)"
@@ -291,6 +320,8 @@ if stage cpio "$CPIO" "$INSTALLED" "$CT/.done" "$B/wheels.done" "$PYEXT/etc/pip.
     --tree usr/lib/python3.13/site-packages="$SITE" \
     --file usr/lib/python3.13/site-packages/collabo-config-site.pth="$PYEXT/etc/collabo-config-site.pth" \
     --tree usr/share/python-wheels="$WHL" \
+    --tree usr/share/python-wheels="$SHIMS" \
+    --file usr/lib/python3.13/_collabo_shim.py="$PYEXT/etc/_collabo_shim.py" \
     --tree usr/lib/python3.13/lib-dynload="$CT/lib-dynload" \
     --file etc/pip.conf="$PYEXT/etc/pip.conf" \
     --tree usr/include/python3.13="$DEV/include/python3.13" \

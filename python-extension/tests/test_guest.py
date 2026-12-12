@@ -59,6 +59,10 @@ VERSIONS = {"numpy": "2.5.4", "pillow": "12.3.0", "lief": "1.0.0", "lxml": "6.1.
 # as installed by pip against its own PyPI wheel's output (expected/unicorn_check-<version>.out;
 # the installed one's is expected/unicorn_check.out)
 UNICORN_WHEELS = ["1.0.3", "2.0.1.post1", "2.1.4"]
+# the shims in /usr/share/python-wheels (tools/make-shims.py): the compiled packages without a wheel
+# of their own, the add-on's and the Python image's (whose versions the guest's own pip reports)
+SHIMS = ["numpy", "pillow", "lief", "lxml", "cryptography", "rpds-py", "pydantic-core", "jiter"]
+ONLY_BINARY = "global.only-binary='unicorn,numpy,pillow,lief,lxml,cryptography,rpds-py,pydantic-core,jiter'"
 
 fails = []
 
@@ -286,7 +290,7 @@ PY""")
     # requirement gets its highest matching version, which calls, varargs and callbacks work with;
     # and a build's isolated environment takes them (zstandard's `cffi~=1.17`)
     rc, out, err = guest(r"""
-        python3 -m pip config list 2>/dev/null; ls /usr/share/python-wheels
+        python3 -m pip config list 2>/dev/null; ls /usr/share/python-wheels | grep -E '^(cffi|pycparser)-'
         for req in 'cffi~=1.17' 'cffi>=2.0,<2.1' 'cffi>=1.12'; do
           rm -rf /tmp/w
           python3 -m pip install -q --no-index --target /tmp/w "$req" > /tmp/pip.log 2>&1 || { echo "pip failed: $req"; tail -3 /tmp/pip.log; }
@@ -367,7 +371,7 @@ PY
                      f"|| tail -3 /tmp/pip.log; echo '### {v}'; PYTHONPATH=/tmp/u python3 ../checks/unicorn_check.py; "
                      f"echo \"### status $?\"")
     rc, out, err = guest("\n".join(lines))
-    for line in ("global.only-binary='unicorn'", "unicorn-1.0.3-cp313-cp313-linux_wasm.whl\n"
+    for line in (ONLY_BINARY, "unicorn-1.0.3-cp313-cp313-linux_wasm.whl\n"
                  "unicorn-2.0.1.post1-cp313-cp313-linux_wasm.whl\nunicorn-2.1.4-cp313-cp313-linux_wasm.whl\n"):
         check(f"pip finds unicorn's wheels, from wheels only: {line.split(chr(10))[0]}", line in out, out + err)
     for req, version in (("unicorn>=2.0.1,!=2.1.3,!=2.1.4", "2.0.1.post1 True (2, 0)"), ("unicorn<2", "1.0.3 True (1, 0)"),
@@ -391,6 +395,115 @@ PY
         diff = "".join(list(difflib.unified_diff(want.splitlines(True), got.splitlines(True), "wheel", "guest", n=1))[:60])
         check(f"unicorn {v} from its wheel (pip): unicorn_check as with its own wheel ({len(want.splitlines())} lines)",
               status == "0" and got == want, (diff or f"status {status}") + ("\n" + err[-2000:] if status != "0" else ""))
+
+    # the shims (pip.conf, tools/make-shims.py, /usr/lib/python3.13/_collabo_shim.py): in a virtual
+    # environment without the system's site-packages, pip installs the compiled packages without the
+    # index — their .dist-info, whose .pth links the system's copy (the boot image's, read-only) —
+    # each the version installed and no other; their requirements resolve (cryptography's cffi from
+    # its real wheel); only what was installed is linked; a build's isolated environment gets them
+    # too; and the system's numpy survives a pip that replaces it with its shim
+    names = " ".join(SHIMS)
+    probe = r"""
+import numpy as np, PIL, lief, cryptography, rpds, pydantic_core, jiter, sys
+from PIL import Image
+from lxml import etree
+from cryptography.fernet import Fernet
+key = Fernet(Fernet.generate_key())
+schema = pydantic_core.SchemaValidator(pydantic_core.core_schema.int_schema())
+print("venv", int(np.arange(10).sum()), Image.new("L", (3, 2)).size, lief.is_elf("elf-x86_64-static"),
+      etree.fromstring(b"<a><b/></a>")[0].tag, key.decrypt(key.encrypt(b"x")), rpds.HashTrieMap({1: 2})[1],
+      schema.validate_python("5"), jiter.from_json(b'{"a": [1, 2]}'))
+print("from", np.__file__, PIL.__file__.startswith("/run/collabo/images/"), sys.prefix)
+print("no-system-site", not any(p.endswith("/usr/lib/python3.13/site-packages") for p in sys.path))
+"""
+    # pydantic-core needs typing-extensions, pure Python, which pip takes from PyPI: here, without the
+    # network, a wheel of the system's copy in a find-links of its own
+    pure = r"""
+import importlib.metadata as md, os, typing_extensions, zipfile
+version = md.version("typing_extensions"); info = f"typing_extensions-{version}.dist-info"
+os.makedirs("/tmp/pure", exist_ok=True)
+with zipfile.ZipFile(f"/tmp/pure/typing_extensions-{version}-py3-none-any.whl", "w") as z:
+    z.writestr(zipfile.ZipInfo("typing_extensions.py", (2020, 1, 1, 0, 0, 0)), open(typing_extensions.__spec__.origin, "rb").read())
+    z.writestr(f"{info}/METADATA", f"Metadata-Version: 2.1\nName: typing_extensions\nVersion: {version}\n")
+    z.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+    z.writestr(f"{info}/RECORD", "")
+"""
+    backend = r"""import os, zipfile
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    import numpy
+    with open("/tmp/report.txt", "a") as f:
+        f.write(f"isolated numpy {numpy.__version__} {numpy.__file__.startswith('/run/collabo/images/')} "
+                f"{os.path.isfile(os.path.join(numpy.get_include(), 'numpy', 'arrayobject.h'))}\n")
+    whl, info = "needs_numpy-1.0-py3-none-any.whl", "needs_numpy-1.0.dist-info"
+    with zipfile.ZipFile(os.path.join(wheel_directory, whl), "w") as z:
+        z.writestr(f"{info}/METADATA", "Metadata-Version: 2.1\nName: needs_numpy\nVersion: 1.0\n")
+        z.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+        z.writestr(f"{info}/RECORD", "")
+    return whl
+"""
+    rc, out, err = guest(f"""
+        python3 -m pip config list 2>/dev/null
+        (cd /usr/share/python-wheels && for w in *.whl; do unzip -p "$w" '*.dist-info/WHEEL' | grep -q 'a shim' && echo "shim $w $(wc -c < "$w")"; done)
+        python3 -m pip list --format=freeze 2>/dev/null | grep -iE '^(pydantic.core|jiter)==' | sed 's/^/system /'
+        python3 -c {shlex.quote(pure)}
+        python3 -m venv /tmp/v
+        /tmp/v/bin/pip install -q --no-index --find-links /tmp/pure {names} > /tmp/pip.log 2>&1 || {{ echo "pip failed"; tail -5 /tmp/pip.log; }}
+        /tmp/v/bin/pip list --format=freeze 2>/dev/null | sed 's/^/venv /'
+        /tmp/v/bin/python -c {shlex.quote(probe)}
+        echo "venv numpy-config $(/tmp/v/bin/numpy-config --version)"
+        python3 -m venv /tmp/c
+        /tmp/c/bin/pip install -q --no-index cryptography > /tmp/pip.log 2>&1 || {{ echo "pip failed: cryptography"; tail -5 /tmp/pip.log; }}
+        /tmp/c/bin/pip list --format=freeze 2>/dev/null | grep -v '^pip==' | tr '\\n' ' ' | sed 's/^/deps /'; echo
+        /tmp/c/bin/python -c 'import cffi, cryptography.hazmat.primitives.hashes as h; d = h.Hash(h.SHA256()); d.update(b"abc"); print("cffi-wheel", cffi.__file__.startswith("/tmp/c/"), d.finalize().hex()[:8])'
+        python3 -m venv /tmp/n
+        /tmp/n/bin/pip install -q --no-index numpy > /tmp/pip.log 2>&1 || tail -5 /tmp/pip.log
+        /tmp/n/bin/python -c 'import numpy; print("only-numpy", numpy.__version__)'
+        /tmp/n/bin/python -c 'import lief' 2>&1 | tail -1 | sed 's/^/only-numpy-lief /'
+        /tmp/n/bin/pip uninstall -y -q numpy > /dev/null 2>&1
+        /tmp/n/bin/python -c 'import numpy' 2>&1 | tail -1 | sed 's/^/uninstalled /'
+        python3 -c 'import numpy; print("system-kept", numpy.__version__, numpy.__file__)'
+        mkdir -p /tmp/needs_numpy
+        printf '%s' {shlex.quote(backend)} > /tmp/needs_numpy/backend.py
+        printf '[build-system]\\nrequires = ["numpy"]\\nbuild-backend = "backend"\\nbackend-path = ["."]\\n' > /tmp/needs_numpy/pyproject.toml
+        python3 -m pip wheel -q --no-index -w /tmp/out /tmp/needs_numpy > /tmp/pip.log 2>&1 || {{ echo "pip wheel failed"; tail -5 /tmp/pip.log; }}
+        /tmp/v/bin/pip wheel -q --no-index -w /tmp/out2 /tmp/needs_numpy > /tmp/pip.log 2>&1 || {{ echo "venv pip wheel failed"; tail -5 /tmp/pip.log; }}
+        sort /tmp/report.txt | uniq -c
+        python3 -m pip install --no-index --dry-run 'numpy==2.4' 2>&1 | grep -o 'from versions: [^)]*' | sed 's/^/pin /'
+    """)
+    check(f"pip.conf: the shims' packages from wheels only ({ONLY_BINARY})", ONLY_BINARY in out, out + err)
+    shims = {line.split()[1].split("-")[0].replace("_", "-"): int(line.split()[2]) for line in out.splitlines() if line.startswith("shim ")}
+    check(f"/usr/share/python-wheels has a shim of each ({len(SHIMS)}), each a few KiB",
+          sorted(shims) == sorted(SHIMS) and max(shims.values(), default=0) < 64 * 1024, (shims, out + err))
+    system = {line.split()[1].split("==")[0].lower().replace("_", "-"): line.split("==")[1]
+              for line in out.splitlines() if line.startswith("system ") and "==" in line}
+    venv = {line.split()[1].split("==")[0].lower().replace("_", "-"): line.split("==")[1]
+            for line in out.splitlines() if line.startswith("venv ") and "==" in line}
+    want = {name: VERSIONS.get(name) or system.get(name) for name in SHIMS}
+    check("a virtual environment without the system's: pip installs the shims without the index, the versions installed",
+          all(venv.get(name) == version and version for name, version in want.items()), (want, venv, out + err))
+    check("and they work there: numpy, Pillow, LIEF, lxml, cryptography, rpds, pydantic-core, jiter",
+          "venv 45 (3, 2) True b b'x' 2 5 {'a': [1, 2]}" in out, out + err)
+    check("read from the boot image (read-only), in an environment that has not the system's site-packages",
+          "from /run/collabo/images/usr/lib/python3.13/site-packages/numpy/__init__.py True /tmp/v" in out
+          and "no-system-site True" in out, out + err)
+    check("its console scripts in the environment (numpy-config)", f"venv numpy-config {VERSIONS['numpy']}" in out, out + err)
+    check("a shim's requirements resolve: cryptography brings cffi and pycparser from their real wheels",
+          f"deps cffi=={VERSIONS['cffi']} cryptography=={VERSIONS['cryptography']} pycparser=={VERSIONS['pycparser']} " in out
+          and "cffi-wheel True ba7816bf" in out, out + err)
+    check("only what was installed is linked (numpy's shim alone: no lief), and pip uninstall takes it away",
+          f"only-numpy {VERSIONS['numpy']}" in out and "only-numpy-lief ModuleNotFoundError: No module named 'lief'" in out
+          and "uninstalled ModuleNotFoundError: No module named 'numpy'" in out, out + err)
+    check("the system's numpy stays where it is", f"system-kept {VERSIONS['numpy']} /usr/lib/python3.13/site-packages/numpy/__init__.py" in out,
+          out + err)
+    check("a build's isolated environment gets numpy and its headers (the system's pip and the environment's)",
+          f"2 isolated numpy {VERSIONS['numpy']} True True" in out, out + err)
+    check("a version no shim has is pip's error with the version there is", f"pin from versions: {VERSIONS['numpy']}" in out, out + err)
+    rc, out, err = guest("""
+        python3 -m pip install -q --no-index --force-reinstall --no-deps numpy > /tmp/pip.log 2>&1 || tail -5 /tmp/pip.log
+        python3 -c 'import numpy, importlib.metadata as md; print("replaced", int(numpy.arange(4).sum()), numpy.__file__, "a shim" in md.distribution("numpy").read_text("WHEEL"))'
+    """)
+    check("the system's numpy replaced by its shim (pip --force-reinstall) still works, from the boot image",
+          "replaced 6 /run/collabo/images/usr/lib/python3.13/site-packages/numpy/__init__.py True" in out, out + err)
 
     # CONFIG_SITE (site-packages/collabo-config-site.pth): what a build Python starts runs configure
     # with, when build-tools' config.site is there (not in this guest: made here), and never over a
