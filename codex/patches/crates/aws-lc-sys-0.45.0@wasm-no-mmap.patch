@@ -1,0 +1,36 @@
+diff -ruN -x .cargo-checksum.json -x .cargo_vcs_info.json -x .cargo-ok -x target a/aws-lc/crypto/ube/fork_ube_detect.c b/aws-lc/crypto/ube/fork_ube_detect.c
+--- a/aws-lc/crypto/ube/fork_ube_detect.c
++++ b/aws-lc/crypto/ube/fork_ube_detect.c
+@@ -14,7 +14,10 @@
+ // to do anything. Except fake that fork detection is supported. For (3), we
+ // can't do anything. In this case randomness generation falls back to
+ // randomizing the state per-request.
+-#if defined(OPENSSL_LINUX)
++#if defined(__wasm__)
++  // WebAssembly Linux has no fork() (and no mmap()): processes start with posix_spawn.
++  #define AWSLC_PLATFORM_DOES_NOT_FORK
++#elif defined(OPENSSL_LINUX)
+   #define AWSLC_FORK_UBE_DETECTION_SUPPORTED
+   #if !defined(_GNU_SOURCE)
+     #define _GNU_SOURCE  // Needed for madvise() and MAP_ANONYMOUS.
+diff -ruN -x .cargo-checksum.json -x .cargo_vcs_info.json -x .cargo-ok -x target a/aws-lc/crypto/ube/vm_ube_detect.c b/aws-lc/crypto/ube/vm_ube_detect.c
+--- a/aws-lc/crypto/ube/vm_ube_detect.c
++++ b/aws-lc/crypto/ube/vm_ube_detect.c
+@@ -5,7 +5,7 @@
+ 
+ #include "vm_ube_detect.h"
+ 
+-#if defined(OPENSSL_LINUX)
++#if defined(OPENSSL_LINUX) && !defined(__wasm__)  // no mmap() on WebAssembly Linux
+ #include <fcntl.h>
+ #include <stdlib.h>
+ #include <sys/mman.h>
+@@ -125,7 +125,7 @@
+   return AWSLC_SYSGENID_PATH;
+ }
+ 
+-#if defined(OPENSSL_LINUX) && defined(AWSLC_VM_UBE_TESTING)
++#if defined(OPENSSL_LINUX) && !defined(__wasm__) && defined(AWSLC_VM_UBE_TESTING)
+ int HAZMAT_init_sysgenid_file(void) {
+   int fd_sgn = open(CRYPTO_get_sysgenid_path(), O_CREAT | O_RDWR,
+                     S_IRWXU | S_IRGRP | S_IROTH);

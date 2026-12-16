@@ -16,6 +16,7 @@ With it on, `python3` has:
 | [rpds-py](https://github.com/crate-py/rpds) | 2026.9.1 | the Rust `rpds` crate's persistent data structures: `HashTrieMap`, `HashTrieSet`, `List`, `Queue`, `Stack` (what jsonschema and referencing are built on) | nothing its wheels have (a map or set iterates in the order of its keys' hashes, 32-bit here: not that of a 64-bit wheel, as on any 32-bit platform) |
 | [mcp](https://modelcontextprotocol.io) | 2.3.0 | the Model Context Protocol's Python SDK: `MCPServer` (tools with structured output, resources and templates, prompts, progress, logging) and `Client` — in process, over stdio (a server as a process of its own), over streamable HTTP and over SSE (the server's Starlette apps on uvicorn); with what it needs that the Python image has not, from their wheels: mcp-types, jsonschema 4.26 (and jsonschema-specifications, referencing), pyjwt 2.15 (`[crypto]`, on cryptography above), python-multipart, Starlette 1.9, sse-starlette, uvicorn 0.54 (pure Python: no uvloop, httptools or websockets), click, opentelemetry-api, attrs | the `cli` extra (`mcp dev`, `mcp run`, `mcp install`: typer, rich, python-dotenv), as `pip install mcp` leaves it out: the `mcp` command says so |
 | [unicorn](https://www.unicorn-engine.org) | 2.1.4 | the Unicorn CPU emulator and its Python binding: x86 (16, 32 and 64-bit, x87 and SSE), ARM and Thumb, ARM64 (with SIMD and floating point), M68K, MIPS (32/64, either endianness), SPARC, PPC, RISC-V, S390X and TriCore; memory maps, protections, MMIO, every kind of hook (code, blocks, memory, unmapped memory, interrupts, IN/OUT, SYSCALL, CPUID, invalid instructions, TLB fills, TCG opcodes) as Python callbacks, contexts, exits and controls; the C headers in `unicorn/include` | no code generation for the host: WebAssembly cannot run code it writes, so TCG's interpreter runs the translated code (below): about 20 million instructions of a simple loop a second here, where the wheel, translating to x86-64, runs 470 million on this machine; not the wheel's `libunicorn.a`; hooks set from C must be of their hook's type (a memory-access hook's callback returns nothing), which the binding's are |
+| [maturin](https://www.maturin.rs) | 1.16.0 | the build backend and command of the Python packages written in Rust (PyO3, cffi and uniffi bindings, Rust programs): pip builds their sdists with it (`build-backend = "maturin"`: watchfiles, pydantic-core, rpds-py, ...), and `maturin new`, `init`, `build`, `develop`, `sdist`, `publish`/`upload`, `generate-ci`, `generate-stubs`, `completions` work — a module built here is a `linux_wasm` wheel, which the guest's pip takes; the Rust it builds with is the guest's own, the **rust add-on's** cargo and rustc (`/usr/bin/maturin`, the program, is Rust compiled for the guest, as its own wheels have it) | anything without the rust add-on: pip's build says that Rust must be the system's, where elsewhere maturin downloads rustup (which has no toolchain for this platform); not the features that cannot work here: `--zig` and `--xwin` (no zig, no MSVC CRT), the auditwheel repair of ELF and Mach-O files, `publish`'s keyring (`password-storage`); a crate whose Cargo.lock pins a libc other than the one the rust add-on patches for this platform (0.2.189) does not compile — watchfiles 1.3.0 pins 0.2.169 — which is the rust add-on's to solve |
 
 ```
 $ python3
@@ -55,8 +56,9 @@ b'secret'
 Every package prints, in the guest, what its own PyPI wheel prints on this machine for the same
 work (`tests/`), and pip sees them as installed distributions (`pip list`, `pip show`; `pip install
 numpy` says it is there already). Other packages that need a compiler pip builds in the guest from
-their sources, with the llvm and build-tools add-ons on (`pip install zstandard`); those that need
-more than that are added here, one folder each in `packages/` (`packages/README.md`).
+their sources, with the llvm and build-tools add-ons on (`pip install zstandard`), and those in Rust
+with the rust add-on on and maturin here (a PyO3 project: `pip install .`); those that need more than
+that are added here, one folder each in `packages/` (`packages/README.md`).
 
 The add-on also carries what a build of an extension module reads: the interpreter's headers in
 `/usr/include/python3.13` (where `sysconfig.get_paths()["include"]` points) and its pkg-config
@@ -94,11 +96,12 @@ the setting for one command. Each version runs what its own PyPI wheel runs, ali
 
 And **shims** of the other compiled packages, for a virtual environment without the system's
 site-packages (`python3 -m venv`, which has pip alone) and for a build's isolated environment:
-numpy, Pillow, LIEF, lxml, cryptography and rpds-py, and the Python image's pydantic-core and jiter.
+numpy, Pillow, LIEF, lxml, cryptography, rpds-py and maturin, and the Python image's pydantic-core and
+jiter.
 A shim is a wheel of the package's `.dist-info` alone — its version, its requirements, its console
 scripts, its licenses — and a `.pth` that has `/usr/lib/python3.13/_collabo_shim.py` find its
 top-level modules (numpy, `PIL`, `rpds`, ...) where the system has them installed: the code is not
-copied, so the eight are 131 KiB of the image, and an environment holds no copy of numpy either. In
+copied, so the nine are 152 KiB of the image, and an environment holds no copy of numpy either. In
 an environment, `pip install numpy` (without the network too: `--no-index`) installs the 2.5.4
 installed, `pip list` and `pip check` see it, its console scripts are the environment's, and
 `pip install cryptography` brings cffi and pycparser from their real wheels above; a build whose
@@ -108,8 +111,12 @@ again; a package of the same name the environment installs for real is found fir
 are read from the boot image as the engine serves it, read-only (`/run/collabo/images/usr/lib/…`;
 site-packages when the images are unpacked, `COLLABO_IMAGE_SHARE=off`), so a pip that replaces the
 system's copy with its shim — `pip install --force-reinstall numpy` outside an environment — leaves
-numpy working. A shim is no package to take to another machine: it works here, with the add-on.
-`/etc/pip.conf` has the eight from wheels only, as unicorn: PyPI's sdist of a higher version (numpy
+numpy working. maturin's program, which its wheels carry as a script (`maturin-1.16.0.data/scripts/maturin`,
+pip's scripts directory: `/usr/bin` in the system), is in its shim a launcher in that place that runs the
+system's (the boot image's first, as with the modules): `maturin` in an environment, and in a build's
+isolated one, where maturin's backend runs it, is `/usr/bin/maturin`. A shim is no package to take to
+another machine: it works here, with the add-on.
+`/etc/pip.conf` has the nine from wheels only, as unicorn: PyPI's sdist of a higher version (numpy
 2.5.5) would win over the shim otherwise, and none of them builds here; a requirement the installed
 version does not meet (`numpy<2`) is then "no matching distribution (from versions: 2.5.4)" at
 once, outside an environment too, where pip would have tried and failed to build PyPI's sources.
@@ -147,9 +154,9 @@ or `--addon-dir addons/python-extension/out --addon python-extension` on the eng
 It has no settings. It needs the Python image (`python.cpio`, which `--stdio` adds unless the app
 asks for `python: false`): the add-on is an overlay over it that adds the packages to
 `/usr/lib/python3.13/site-packages` and their console scripts to `/usr/bin`; the interpreter, the
-standard library, pip and the openai SDK are the image's own. The add-on's image is 96 MB (rpds-py,
+standard library, pip and the openai SDK are the image's own. The add-on's image is 111 MB (rpds-py,
 mcp and its wheels: 9 MB of it; unicorn 19 MB, most of it libunicorn.so.2, and its three wheels
-9.3 MB; the interpreter's headers 2.3 MB; the shims 131 KiB).
+9.3 MB; maturin 14.7 MB, its program; the interpreter's headers 2.3 MB; the shims 152 KiB).
 
 The guest must be able to load shared libraries, which upstream's cannot yet: the C library's
 `dlopen`, the engine's dynamic linker and an interpreter that uses them are `addons/mod/0019`–`0022`
@@ -195,7 +202,11 @@ with compilers that look like any cross compiler to it (`tools/wasm-pyext-cc`, `
   `wasm32-unknown-linux-musl`) with a standard library built again PIC for the add-on
   (`tools/lib.sh` `rust_std_pic`, stage `rust-std`); the crate is built as a static library and
   linked as any other module, exporting `PyInit_<name>` alone (std's symbols are not hidden, and
-  exported they would keep all of it, `fork` included);
+  exported they would keep all of it, `fork` included); **maturin** is a program, linked as the
+  agent add-on's is (the shared toolchain's own std, `wasm-cc`), with crates.io's crates that take
+  wasm32 for a browser (`time` would import JavaScript's `Date`), or know no wasm32 Linux (libc,
+  rustix), built from patched copies, and `mmap` as copies (memmap2) from `rt/`; the build checks
+  that the program imports the kernel's calls and nothing else, as the sandbox requires;
 - **libffi** (cffi's) calls a function, and makes a callback, of any C type — and WebAssembly checks
   the type of every call through a pointer, so each needs a function of that very type, which
   nothing can have ready for every type and WebAssembly cannot make at run time but by
@@ -244,9 +255,10 @@ python3 addons/build.py test python-extension
 It needs the `userspace` and `python` steps (`./build.sh tools userspace python`, with
 `addons/mod/0019`–`0021`): the sysroot (with `dlopen`), the interpreter's headers and exports, the
 host CPython (`python/host`) and the guest's Rust toolchain (`python/build-rust-toolchain.sh`:
-its `wasm-ld`, and `rustc` for cryptography and rpds-py). From scratch it takes about five minutes
+its `wasm-ld`, and `rustc` for cryptography, rpds-py and maturin; maturin's crates come from crates.io, so
+its first build needs the network). From scratch it takes about five minutes
 here (6 cores), most of it LIEF's (pycparser, cffi and cryptography with OpenSSL: a little over a
-minute; rpds-py and mcp: well under one).
+minute; rpds-py and mcp: well under one; maturin, about 280 crates: four minutes on 3 cores).
 Stages (`FORCE=stage,...` redoes them, `JOBS=N`):
 
 | Stage | |
@@ -263,6 +275,7 @@ Stages (`FORCE=stage,...` redoes them, `JOBS=N`):
 | `cryptography-src`, `cryptography-openssl`, `cryptography` | `packages/cryptography`: its source, OpenSSL 4.0.3, then its Rust module (cargo) and the package |
 | `rpds-py-src`, `rpds-py` | `packages/rpds-py`: its source, then its Rust module (cargo) and the package as maturin lays it out |
 | `mcp` | `packages/mcp`: mcp's wheel and those of what it needs (pure Python), unpacked side by side |
+| `maturin-src`, `maturin` | `packages/maturin`: its sdist with its patches, and the crates.io crates it builds from patched copies (`build/maturin/crates`, from the `.crate` files `cargo fetch` checked), then the program (cargo, for the guest), checked to import the kernel's calls alone, and the package: the backend and `maturin-1.16.0.data/scripts/maturin` |
 | `fpcast-numpy`, ... | each package's compiles (recorded in `build/<package>/compdb`) scanned for functions CPython would call as another type; stops the build on one (`packages/<package>/fpcasts.allow` for those reviewed as never called) |
 | `install` | the packages into `build/site`, each module checked to link against the interpreter |
 | `ctypes` | the interpreter's `_ctypes` from CPython's `Modules/_ctypes` (the python step's source) on cffi's libffi → `build/ctypes/lib-dynload`, scanned and checked to link as the packages' are; `_ctypes_test` beside it for the tests (`build/ctypes/test`), not installed |
@@ -296,6 +309,11 @@ Sources are pinned by sha256 in `sources.lock`. The packages' patches are in
 | `unicorn/patches-1.0/0003` | glib_compat's `g_list_sort`, `g_slist_sort` call their comparison as its type |
 | `unicorn/patches-1.0/0004` | the binding gives `uc_hook_add` its fixed parameters' types (it had none, so ctypes called it as a fixed function: the instruction of an `UC_HOOK_INSN` was read as the address of the variable arguments, every IN/OUT/SYSCALL hook `UC_ERR_HOOK`) and at least one variable argument |
 | `unicorn/patches-1.0/0005` | as `patches-2.0/0005` |
+
+| `maturin/0001` | Linux on wasm32 as a target: maturin knew wasm32 for Emscripten and WASI alone ("wasm32 is not supported on Linux"); there the default compatibility is `linux` (`linux_wasm` wheels, CPython's platform there), not musllinux_1_2, which the guest's pip does not take and whose audit reads the module as ELF |
+| `maturin/0002` | the backend asks for no rustup (puccinialin) on `linux-wasm`, which rustup has no toolchain for, and says that Rust must be the system's |
+| `maturin/crates/*@wasm32` | linux-raw-sys 0.12.1 and rustix 1.1.5 (wasm32 Linux an asm-generic 32-bit Linux): the rust add-on's patches of those versions (rustix's, of 1.1.4, on 1.1.5); libc, as in every Rust build here, is the guest's in place of crates.io's whatever version a lock file names (`python/libc-wasm32`, cargo's `paths` override: `tools/lib.sh` `RUST_LIBC`, and `rust_libc_check`, which stops a build whose graph has another) |
+| `maturin/crates/*@wasm-cfg` | `cfg(target_arch = "wasm32")` that means "a browser" narrowed to wasm that is not Linux: dirs, filetime and tar (the rust add-on's), time, zip (which asks for time's `wasm-bindgen` on wasm32), console (no terminal on wasm32) and humantime (as the typst and codex add-ons' `narrow-wasm-cfg.py` makes them) |
 
 cryptography and rpds-py have none: their Rust builds as it is. lxml has none of its own; its libxslt gets the
 security fixes lxml backports (`libxslt-1.1.43-backport1.patch`, from lxml's sdist), as lxml's own
@@ -334,7 +352,15 @@ point, every kind of hook, memory and MMIO, contexts, exits, controls) — and e
 installed by pip from the wheels, against its own PyPI wheel (`expected/unicorn_check-<version>.out`;
 what Unicorn 1 has not left out), with the requirements pwntools', `unicorn<2` and `unicorn>=2`
 getting 2.0.1.post1, 1.0.3 and 2.1.4 from the wheels though a higher version's sdist is beside them,
-and `unicorn==2.1.2` none.
+and `unicorn==2.1.2` none; and maturin: `tests/checks/maturin_check.py` against its wheel (its version
+and help, the projects `maturin new` and `init` write for every binding, `generate-ci`), the program
+and `python3 -m maturin`, its shim's launcher in an environment (and over the system's own, which
+`pip install --force-reinstall maturin` puts there: it runs the boot image's), RECORD naming the scripts where the
+guest has them (`../../../bin/maturin`, mcp's console script), and, without cargo, pip's build of a
+PyO3 project saying that Rust must be the system's rather than downloading rustup; with the rust
+add-on there too (`addons/rust/out`, or `PYEXT_RUST`; it needs crates.io), a PyO3 project built by
+pip (maturin from the wheels in its isolated environment), by `maturin build` (a `linux_wasm` wheel),
+`maturin sdist` and `maturin develop`, the module calling a function and starting a process.
 
 `tests/run.sh --upstream` then runs the packages' own test suites in the guest
 (`tests/upstream.py`, with pytest and hypothesis from `tests/upstream.lock`, libffi's C

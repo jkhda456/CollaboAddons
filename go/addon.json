@@ -1,0 +1,4 @@
+{
+  "name": "go",
+  "description": "The Go toolchain in the guest: Go 1.27.5 (go, gofmt, compile, link, asm, vet, cover, ...) as WebAssembly programs of the guest itself, building programs for it (GOOS=wasip1 here is the guest's Linux: files, permissions, the working directory, processes with os/exec, pipes, signals, TCP/UDP/Unix sockets, net/http, TLS) and cross-compiling for every other platform; go build, run, test (benchmarks, coverage), vet, fmt, generate, mod and get with modules from proxy.golang.org; the standard library compiled in advance, so a session's first build takes seconds; Go's own tests of the ported packages pass in the guest"
+}

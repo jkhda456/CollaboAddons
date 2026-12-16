@@ -1,0 +1,58 @@
+--- a/codex-rs/http-client/src/client.rs
++++ b/codex-rs/http-client/src/client.rs
+@@ -166,6 +166,15 @@
+     ) -> Result<reqwest::Response, reqwest::Error> {
+         apply_default_headers(request.headers_mut(), &self.default_headers);
+         request.headers_mut().extend(trace_headers());
++        // collaboCore: in the sandbox's guest the host makes the request (its policy, its keys).
++        // That is past reqwest's own cookie handling, so the shared ChatGPT infrastructure
++        // cookies are kept here.
++        if codex_collabo::bridge::enabled() {
++            crate::chatgpt_cloudflare_cookies::add_shared_cookies(&mut request);
++            let response = codex_collabo::bridge::execute(request).await?;
++            crate::chatgpt_cloudflare_cookies::store_shared_cookies(response.url(), response.headers());
++            return Ok(response);
++        }
+         self.inner.execute(request).await
+     }
+ 
+--- a/codex-rs/http-client/src/chatgpt_cloudflare_cookies.rs
++++ b/codex-rs/http-client/src/chatgpt_cloudflare_cookies.rs
+@@ -103,6 +103,23 @@
+     }
+ }
+ 
++/// collaboCore: the shared store's cookies for a request the host's request API makes, which
++/// passes reqwest's cookie handling by.
++pub(crate) fn add_shared_cookies(request: &mut reqwest::Request) {
++    if request.headers().contains_key(http::header::COOKIE) {
++        return;
++    }
++    if let Some(cookies) = SHARED_CHATGPT_CLOUDFLARE_COOKIE_STORE.cookies(request.url()) {
++        request.headers_mut().insert(http::header::COOKIE, cookies);
++    }
++}
++
++/// collaboCore: what such a request's answer sets, into the shared store.
++pub(crate) fn store_shared_cookies(url: &reqwest::Url, headers: &HeaderMap) {
++    let mut cookies = headers.get_all(SET_COOKIE).iter();
++    SHARED_CHATGPT_CLOUDFLARE_COOKIE_STORE.set_cookies(&mut cookies, url);
++}
++
+ impl HttpClientFactory {
+     /// Returns cookies for a ChatGPT HTTPS or WSS request, using the same store as HTTP clients.
+     /// Explicit request Cookie headers should take precedence over this value.
+--- a/codex-rs/core/src/client.rs
++++ b/codex-rs/core/src/client.rs
+@@ -1028,6 +1028,11 @@
+     ///
+     /// WebSocket use is controlled by provider capability and session-scoped fallback state.
+     pub fn responses_websocket_enabled(&self) -> bool {
++        // collaboCore: in the sandbox's guest the host's request API carries the requests, and
++        // it carries HTTP, not WebSockets: answers come as server-sent events.
++        if codex_collabo::bridge::enabled() {
++            return false;
++        }
+         if !self.state.provider.info().supports_websockets
+             || self.state.disable_websockets.load(Ordering::Relaxed)
+         {

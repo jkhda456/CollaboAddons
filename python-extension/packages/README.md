@@ -4,7 +4,9 @@ Each folder here is one package whose extension modules are compiled for the gue
 libraries its CPython loads with `dlopen`: `numpy`, `pillow`, `lief`, `lxml`, `cffi`,
 `cryptography`, `rpds-py`, `unicorn` (whose library is one ctypes loads: `unicorn/lib/libunicorn.so.2`,
 checked as a module is) — and the pure-Python ones those need or need them: `pycparser` (cffi's), and
-`mcp` (the MCP SDK, with the wheels it needs but rpds-py and cryptography). `../build.sh` runs
+`mcp` (the MCP SDK, with the wheels it needs but rpds-py and cryptography); and `maturin`, the build
+backend of the packages in Rust, which is a program (Rust, linked for the guest as the agent add-on's
+is) with a Python half. `../build.sh` runs
 `packages/<name>/build.sh` for each name in its `PACKAGES` list (or those on its command line),
 then installs what they made into one site-packages.
 
@@ -27,7 +29,8 @@ and `source "$PYEXT/tools/lib.sh"` gives it `stage`, `redo`, `log_run`, `fetch`,
 compilers and nothing of this machine's libraries), `zlib_pic` (zlib, as the python step builds
 it), `record` and `patchset` (a stage's dependency on its flags, or on its set of patches),
 `rust_std_pic` (the guest's Rust standard library built position-independent, for a package in
-Rust: it sets `RUSTC_PIC`, `RUST_TARGET`, `RUST_NIGHTLY` and cargo's environment).
+Rust: it sets `RUSTC_PIC`, `RUST_TARGET`, `RUST_NIGHTLY` and cargo's environment) and `rust_env` (the
+toolchain and cargo's environment alone, for a program: `maturin/build.sh`).
 
 It must leave **`$BP/site/`**: a site-packages tree with
 
@@ -36,6 +39,9 @@ It must leave **`$BP/site/`**: a site-packages tree with
   library (`-shared`): WebAssembly side modules under the module's file name
   (`numpy/_core/_multiarray_umath.cpython-313.so`; `.abi3.so` for the stable ABI's) — none for a
   pure-Python package, which is installed from its wheel (`pycparser/build.sh`);
+- a program the wheel carries as a script, if any, where a wheel has it:
+  `<name>-<version>.data/scripts/<program>` (maturin's; `install-tree.py` puts it in `/usr/bin`, the
+  shim's launcher runs it from an environment);
 - exactly one `.dist-info`, made by `tools/dist-info.py` from the sdist's `PKG-INFO` (or
   `pyproject.toml`), with the licenses of the package and of every library it carries — or, for
   pure-Python wheels unpacked as they are, one each, with the wheel's own `RECORD`, which says
@@ -81,7 +87,8 @@ exceptions; every compile `-fPIC`); the archiver `llvm-ar-19`. However the packa
 - **autoconf**: `configure_cross SOURCE PREFIX ...`.
 - **cargo** (cryptography, PyO3): `rust_std_pic`, then `cargo rustc --release --lib --target
   $RUST_TARGET --crate-type staticlib` with `RUSTC=$RUSTC_PIC`, `RUSTFLAGS=-Crelocation-model=pic`,
-  `--config patch.crates-io.libc.path=...` (tombl's libc fork, the guest's ILP32 musl), the cc
+  `--config "$RUST_LIBC"` (the guest's libc, ILP32 musl, in place of crates.io's whatever version the
+  lock file names: `python/libc-wasm32`; `rust_libc_check DIR` before the build), the cc
   crate's `CC_wasm32_unknown_linux_musl` a wrapper of `wasm-pyext-cc` without `--target`, and
   `PYO3_CONFIG_FILE` saying what the guest's interpreter is (no library to link). The static
   library is linked by `wasm-pyext-cc -shared -Wl,--no-export-dynamic -Wl,--export=PyInit_<name>`

@@ -1,0 +1,13 @@
+--- a/codex-rs/shell-command/src/shell_snapshot_capture.rs
++++ b/codex-rs/shell-command/src/shell_snapshot_capture.rs
+@@ -342,7 +342,9 @@
+                             continue;
+                         };
+                         if key.is_empty()
+-                            || matches!(key, "PWD" | "OLDPWD")
++                            // collaboCore: busybox hush (the guest's sh) exports HUSH_VERSION
++                            // read-only, so setting it again fails.
++                            || matches!(key, "PWD" | "OLDPWD" | "HUSH_VERSION")
+                             || !key.bytes().enumerate().all(|(index, byte)| {
+                                 byte == b'_'
+                                     || byte.is_ascii_alphabetic()

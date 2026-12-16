@@ -2,7 +2,7 @@
 
 `tools/fetch-bash.sh` unpacks GNU bash 5.3 with the official patches 001–009 and applies the
 wasm Linux port from `third_party/distro/distro/bash` (tombl's distro, the same source
-`nettools/` takes curl, dropbear and git patches from). `tools/build-bash.sh` cross-builds it
+`tools/` takes curl, dropbear and git patches from). `tools/build-bash.sh` cross-builds it
 with `userspace/bin/wasm-cc` into `build/bash/bash.wasm`.
 
 How the port runs children without fork(): every `make_child()` caller hands bash a child

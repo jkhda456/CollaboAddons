@@ -1,6 +1,6 @@
 """Write the .dist-info of a package built from its source, as its wheel would have had it.
 
-    dist-info.py SOURCE_DIR SITE [--project-dir DIR] [--version V] [--license [NAME=]PATH]...
+    dist-info.py SOURCE_DIR SITE [--project-dir DIR] [--version V] [--license [NAME=]PATH]... [--tag TAG]
 
 Run with the host CPython 3.13 (python/host). The metadata is the source's PKG-INFO (an sdist's:
 the same format, and text, as a wheel's METADATA), or else made from the [project] table of
@@ -8,7 +8,8 @@ pyproject.toml in SOURCE_DIR or --project-dir (LIEF's GitHub archive has no PKG-
 when its version is dynamic). entry_points.txt comes from [project.scripts], [project.gui-scripts]
 and [project.entry-points], or, for a setuptools sdist whose setup.py says it all (no [project]),
 from the .egg-info setuptools put in the sdist (cffi 1.17's `cffi_modules` setup keyword); WHEEL gives the guest's tag, cp313-cp313-linux_wasm (what pip, on
-the guest, takes a platform wheel of this machine to be); every License-File the metadata names,
+the guest, takes a platform wheel of this machine to be; --tag for another: maturin's, a program
+and no extension module, py3-none-linux_wasm as its own wheels' py3-none-<platform>); every License-File the metadata names,
 and each --license (the libraries a package carries: NAME=PATH, as licenses/NAME), is copied to
 licenses/. INSTALLER and RECORD are install-tree.py's to write.
 """
@@ -69,6 +70,7 @@ def main():
     ap.add_argument("--project-dir")
     ap.add_argument("--version")
     ap.add_argument("--license", action="append", default=[])
+    ap.add_argument("--tag", default=TAG)
     a = ap.parse_args()
 
     pyproject = os.path.join(a.project_dir or a.source, "pyproject.toml")
@@ -89,7 +91,7 @@ def main():
     with open(os.path.join(info, "METADATA"), "w", encoding="utf-8") as f:
         f.write(metadata)
     with open(os.path.join(info, "WHEEL"), "w") as f:
-        f.write(f"Wheel-Version: 1.0\nGenerator: collabo-core python-extension\nRoot-Is-Purelib: false\nTag: {TAG}\n")
+        f.write(f"Wheel-Version: 1.0\nGenerator: collabo-core python-extension\nRoot-Is-Purelib: false\nTag: {a.tag}\n")
     eps = entry_points(project) if project else egg_info_entry_points(a.project_dir or a.source)
     if eps:
         with open(os.path.join(info, "entry_points.txt"), "w") as f:

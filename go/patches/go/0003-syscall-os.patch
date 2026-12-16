@@ -1,0 +1,4265 @@
+syscall, os, os/exec, internal/poll, internal/syscall/unix, time: the guest's Linux files and processes.
+
+- syscall/linux_wasip1.go: Syscall/RawSyscall over the linux.syscall import, the SYS_* numbers
+  (asm-generic, 32-bit, time64), Linux's flag values; tables_wasip1.go: Linux's errno numbers and
+  messages; Linux's signal numbers (WASI's lack SIGSTKFLT). A read or write that would block on
+  a descriptor in blocking mode (NewFile, after File.Fd) waits polling with sleeps, so that the
+  program's other goroutines go on (they share its one thread).
+- fs_wasip1.go: open(at) with O_CLOEXEC always, statx (Stat_t.Mode is st_mode), getdents64 as
+  WASI dirents (os/dirent_wasip1.go unchanged), chmod/chown/utimensat/rename/link/symlink/readlink,
+  the real working directory (getcwd, chdir, fchdir), pipes, dup, flock, truncate, _llseek.
+  stdin, stdout and stderr are non-blocking only as this program sees them (ppoll before read),
+  never on their shared file descriptions. The tests of WASI's path joining are gone with it.
+- syscall_wasip1.go: Linux's wait status, SysProcAttr (Setsid, Setpgid, Setctty, Noctty,
+  Foreground, Chroot, Credential), ids, Getpgrp, kill, umask, prlimit64 (rlimit.go: the
+  open-files limit raised at start, put back for exec), uname, ReadDirent; net_wasip1.go: real sockets (inet,
+  inet6, unix: socket, bind, listen, accept4, connect, recvfrom/sendto, recvmsg/sendmsg, options).
+- exec_wasip1.go, asm_wasip1_wasm.s: fork/exec as vfork (clone CLONE_VM|CLONE_VFORK) of a raw
+  child function that makes the system calls the parent wrote down (session, group, terminal,
+  signal mask, chdir, the descriptors as forkAndExecInChild1 shuffles them, execve) and reports
+  a failure's errno; Wait4 polls with WNOHANG, sleeping, so the program's goroutines go on.
+- os: permissions and file types from st_mode, paths as given, pipes, Executable (/proc/self/exe),
+  close-on-exec, sticky bits as Linux, regular files and directories kept out of the poller (as
+  epoll refuses them), os.Root's mkdir of "symlink/" as on Linux; os/exec's LookPath as on
+  Unix; poll's dup and Fchdir real.
+- internal/syscall/unix: the *at calls, faccessat2 (Eaccess), fchmodat2 (Fchmodat's flags),
+  fcntl, sendto/sendmsg with no address.
+- time: the local zone and the tz database as on Unix (TZ, /etc/localtime, /usr/share/zoneinfo,
+  then $GOROOT/lib/time/zoneinfo.zip) instead of WASI's UTC.
+
+diff --git a/src/internal/poll/fd_wasip1.go b/src/internal/poll/fd_wasip1.go
+index 4f83d287..94d16be8 100644
+--- a/src/internal/poll/fd_wasip1.go
++++ b/src/internal/poll/fd_wasip1.go
+@@ -83,10 +83,13 @@ func (fd *FD) Copy() FD {
+ 	}
+ }
+ 
+-// dupCloseOnExecOld always errors on wasip1 because there is no mechanism to
+-// duplicate file descriptors.
++// dupCloseOnExecOld duplicates fd, closed on exec (collaboCore: Linux's dup).
+ func dupCloseOnExecOld(fd int) (int, string, error) {
+-	return -1, "dup", syscall.ENOSYS
++	newfd, err := syscall.Dup(fd)
++	if err != nil {
++		return -1, "dup", err
++	}
++	return newfd, "", nil
+ }
+ 
+ // Fchdir wraps syscall.Fchdir.
+@@ -95,7 +98,7 @@ func (fd *FD) Fchdir() error {
+ 		return err
+ 	}
+ 	defer fd.decref()
+-	return syscall.Chdir(fd.Path)
++	return syscall.Fchdir(fd.Sysfd)
+ }
+ 
+ // ReadDir wraps syscall.ReadDir.
+diff --git a/src/internal/syscall/unix/at_wasip1.go b/src/internal/syscall/unix/at_wasip1.go
+index dfbb365f..f9b395b8 100644
+--- a/src/internal/syscall/unix/at_wasip1.go
++++ b/src/internal/syscall/unix/at_wasip1.go
+@@ -1,4 +1,4 @@
+-// Copyright 2020 The Go Authors. All rights reserved.
++// Copyright 2023 The Go Authors. All rights reserved.
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+@@ -8,170 +8,132 @@ package unix
+ 
+ import (
+ 	"syscall"
+-	"unsafe"
++	_ "unsafe" // for go:linkname
+ )
+ 
+-// The values of these constants are not part of the WASI API.
++// collaboCore: the *at calls are Linux's (package syscall, fs_wasip1.go).
++
+ const (
+ 	// UTIME_OMIT is the sentinel value to indicate that a time value should not
+ 	// be changed. It is useful for example to indicate for example with UtimesNano
+ 	// to avoid changing AccessTime or ModifiedTime.
+ 	// Its value must match syscall/fs_wasip1.go
+-	UTIME_OMIT = -0x2
++	UTIME_OMIT = 0x3ffffffe
+ 
++	AT_FDCWD            = -0x64
+ 	AT_REMOVEDIR        = 0x200
+ 	AT_SYMLINK_NOFOLLOW = 0x100
++	AT_EACCESS          = 0x200
+ )
+ 
++//go:linkname unlinkat syscall.unlinkat
++func unlinkat(dirfd int, path string, flags int) error
++
+ func Unlinkat(dirfd int, path string, flags int) error {
+-	if flags&AT_REMOVEDIR == 0 {
+-		return errnoErr(path_unlink_file(
+-			int32(dirfd),
+-			unsafe.StringData(path),
+-			size(len(path)),
+-		))
+-	} else {
+-		return errnoErr(path_remove_directory(
+-			int32(dirfd),
+-			unsafe.StringData(path),
+-			size(len(path)),
+-		))
+-	}
++	return unlinkat(dirfd, path, flags)
+ }
+ 
+-//go:wasmimport wasi_snapshot_preview1 path_unlink_file
+-//go:noescape
+-func path_unlink_file(fd int32, path *byte, pathLen size) syscall.Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 path_remove_directory
+-//go:noescape
+-func path_remove_directory(fd int32, path *byte, pathLen size) syscall.Errno
+-
+ func Openat(dirfd int, path string, flags int, perm uint32) (int, error) {
+ 	return syscall.Openat(dirfd, path, flags, perm)
+ }
+ 
++//go:linkname fstatat syscall.fstatat
++func fstatat(dirfd int, path string, st *syscall.Stat_t, flags int) error
++
+ func Fstatat(dirfd int, path string, stat *syscall.Stat_t, flags int) error {
+-	var filestatFlags uint32
+-	if flags&AT_SYMLINK_NOFOLLOW == 0 {
+-		filestatFlags |= syscall.LOOKUP_SYMLINK_FOLLOW
+-	}
+-	return errnoErr(path_filestat_get(
+-		int32(dirfd),
+-		uint32(filestatFlags),
+-		unsafe.StringData(path),
+-		size(len(path)),
+-		unsafe.Pointer(stat),
+-	))
++	return fstatat(dirfd, path, stat, flags)
+ }
+ 
+-//go:wasmimport wasi_snapshot_preview1 path_filestat_get
+-//go:noescape
+-func path_filestat_get(fd int32, flags uint32, path *byte, pathLen size, buf unsafe.Pointer) syscall.Errno
++//go:linkname readlinkat syscall.readlinkat
++func readlinkat(dirfd int, path string, buf []byte) (int, error)
+ 
+ func Readlinkat(dirfd int, path string, buf []byte) (int, error) {
+-	var nwritten size
+-	errno := path_readlink(
+-		int32(dirfd),
+-		unsafe.StringData(path),
+-		size(len(path)),
+-		&buf[0],
+-		size(len(buf)),
+-		&nwritten)
+-	return int(nwritten), errnoErr(errno)
+-
++	return readlinkat(dirfd, path, buf)
+ }
+ 
+-type (
+-	size = uint32
+-)
+-
+-//go:wasmimport wasi_snapshot_preview1 path_readlink
+-//go:noescape
+-func path_readlink(fd int32, path *byte, pathLen size, buf *byte, bufLen size, nwritten *size) syscall.Errno
++//go:linkname mkdirat syscall.mkdirat
++func mkdirat(dirfd int, path string, mode uint32) error
+ 
+ func Mkdirat(dirfd int, path string, mode uint32) error {
+-	if path == "" {
+-		return syscall.EINVAL
+-	}
+-	return errnoErr(path_create_directory(
+-		int32(dirfd),
+-		unsafe.StringData(path),
+-		size(len(path)),
+-	))
++	return mkdirat(dirfd, path, mode)
+ }
+ 
+-//go:wasmimport wasi_snapshot_preview1 path_create_directory
+-//go:noescape
+-func path_create_directory(fd int32, path *byte, pathLen size) syscall.Errno
+-
+ func Fchmodat(dirfd int, path string, mode uint32, flags int) error {
+-	// WASI preview 1 doesn't support changing file modes.
+-	return syscall.ENOSYS
++	p, err := syscall.BytePtrFromString(path)
++	if err != nil {
++		return err
++	}
++	if flags != 0 {
++		// fchmodat ignores flags; fchmodat2 (Linux 6.6) has them, as syscall.Fchmodat does on Linux
++		_, _, errno := syscall.Syscall6(_SYS_FCHMODAT2, uintptr(uint32(int32(dirfd))), uintptr(unsafePointer(p)), uintptr(mode), uintptr(flags), 0, 0)
++		if errno == syscall.ENOSYS {
++			if flags&^(AT_SYMLINK_NOFOLLOW|_AT_EMPTY_PATH) != 0 {
++				return syscall.EINVAL
++			}
++			return syscall.EOPNOTSUPP
++		}
++		return errnoErr(errno)
++	}
++	_, _, errno := syscall.Syscall6(syscall.SYS_FCHMODAT, uintptr(uint32(int32(dirfd))), uintptr(unsafePointer(p)), uintptr(mode), 0, 0, 0)
++	return errnoErr(errno)
+ }
+ 
++const (
++	_SYS_FCHMODAT2 = 452
++	_AT_EMPTY_PATH = 0x1000
++)
++
+ func Fchownat(dirfd int, path string, uid, gid int, flags int) error {
+-	// WASI preview 1 doesn't support changing file ownership.
+-	return syscall.ENOSYS
++	p, err := syscall.BytePtrFromString(path)
++	if err != nil {
++		return err
++	}
++	_, _, errno := syscall.Syscall6(syscall.SYS_FCHOWNAT, uintptr(uint32(int32(dirfd))), uintptr(unsafePointer(p)), uintptr(uint32(int32(uid))), uintptr(uint32(int32(gid))), uintptr(flags), 0)
++	return errnoErr(errno)
+ }
+ 
++//go:linkname renameat syscall.renameat
++func renameat(olddirfd int, oldpath string, newdirfd int, newpath string) error
++
+ func Renameat(olddirfd int, oldpath string, newdirfd int, newpath string) error {
+ 	if oldpath == "" || newpath == "" {
+-		return syscall.EINVAL
++		return syscall.ENOENT
+ 	}
+-	return errnoErr(path_rename(
+-		int32(olddirfd),
+-		unsafe.StringData(oldpath),
+-		size(len(oldpath)),
+-		int32(newdirfd),
+-		unsafe.StringData(newpath),
+-		size(len(newpath)),
+-	))
++	return renameat(olddirfd, oldpath, newdirfd, newpath)
+ }
+ 
+-//go:wasmimport wasi_snapshot_preview1 path_rename
+-//go:noescape
+-func path_rename(oldFd int32, oldPath *byte, oldPathLen size, newFd int32, newPath *byte, newPathLen size) syscall.Errno
++//go:linkname linkat syscall.linkat
++func linkat(olddirfd int, oldpath string, newdirfd int, newpath string, flags int) error
+ 
+ func Linkat(olddirfd int, oldpath string, newdirfd int, newpath string, flag int) error {
+ 	if oldpath == "" || newpath == "" {
+-		return syscall.EINVAL
++		return syscall.ENOENT
+ 	}
+-	return errnoErr(path_link(
+-		int32(olddirfd),
+-		0,
+-		unsafe.StringData(oldpath),
+-		size(len(oldpath)),
+-		int32(newdirfd),
+-		unsafe.StringData(newpath),
+-		size(len(newpath)),
+-	))
++	return linkat(olddirfd, oldpath, newdirfd, newpath, flag)
+ }
+ 
+-//go:wasmimport wasi_snapshot_preview1 path_link
+-//go:noescape
+-func path_link(oldFd int32, oldFlags uint32, oldPath *byte, oldPathLen size, newFd int32, newPath *byte, newPathLen size) syscall.Errno
++//go:linkname symlinkat syscall.symlinkat
++func symlinkat(oldpath string, newdirfd int, newpath string) error
+ 
+ func Symlinkat(oldpath string, newdirfd int, newpath string) error {
+ 	if oldpath == "" || newpath == "" {
+-		return syscall.EINVAL
++		return syscall.ENOENT
+ 	}
+-	return errnoErr(path_symlink(
+-		unsafe.StringData(oldpath),
+-		size(len(oldpath)),
+-		int32(newdirfd),
+-		unsafe.StringData(newpath),
+-		size(len(newpath)),
+-	))
++	return symlinkat(oldpath, newdirfd, newpath)
+ }
+ 
+-//go:wasmimport wasi_snapshot_preview1 path_symlink
+-//go:noescape
+-func path_symlink(oldPath *byte, oldPathLen size, fd int32, newPath *byte, newPathLen size) syscall.Errno
+-
+ func errnoErr(errno syscall.Errno) error {
+ 	if errno == 0 {
+ 		return nil
+ 	}
+ 	return errno
+ }
++
++func faccessat(dirfd int, path string, mode uint32, flags int) error {
++	p, err := syscall.BytePtrFromString(path)
++	if err != nil {
++		return err
++	}
++	_, _, errno := syscall.Syscall6(syscall.SYS_FACCESSAT2, uintptr(uint32(int32(dirfd))), uintptr(unsafePointer(p)), uintptr(mode), uintptr(flags), 0, 0)
++	return errnoErr(errno)
++}
+diff --git a/src/internal/syscall/unix/eaccess.go b/src/internal/syscall/unix/eaccess.go
+index 3c12314a..32a80b56 100644
+--- a/src/internal/syscall/unix/eaccess.go
++++ b/src/internal/syscall/unix/eaccess.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package unix
+ 
+diff --git a/src/internal/syscall/unix/fcntl_wasip1.go b/src/internal/syscall/unix/fcntl_wasip1.go
+index e70cd74b..0bb7ec07 100644
+--- a/src/internal/syscall/unix/fcntl_wasip1.go
++++ b/src/internal/syscall/unix/fcntl_wasip1.go
+@@ -8,10 +8,16 @@ package unix
+ 
+ import "syscall"
+ 
++// Fcntl is Linux's fcntl, but F_GETFL says WASI's fdflags (FDFLAG_*), as the WASI port did:
++// HasNonblockFlag reads them.
+ func Fcntl(fd int, cmd int, arg int) (int, error) {
+ 	if cmd == syscall.F_GETFL {
+ 		flags, err := fd_fdstat_get_flags(fd)
+ 		return int(flags), err
+ 	}
+-	return 0, syscall.ENOSYS
++	r, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(uint32(int32(fd))), uintptr(cmd), uintptr(arg))
++	if errno != 0 {
++		return -1, errno
++	}
++	return int(r), nil
+ }
+diff --git a/src/internal/syscall/unix/net_wasip1.go b/src/internal/syscall/unix/net_wasip1.go
+index 8a60e8f7..08a45980 100644
+--- a/src/internal/syscall/unix/net_wasip1.go
++++ b/src/internal/syscall/unix/net_wasip1.go
+@@ -12,33 +12,69 @@ import (
+ )
+ 
+ func RecvfromInet4(fd int, p []byte, flags int, from *syscall.SockaddrInet4) (int, error) {
+-	return 0, syscall.ENOSYS
++	n, sa, err := syscall.Recvfrom(fd, p, flags)
++	if err != nil {
++		return 0, err
++	}
++	if sa4, ok := sa.(*syscall.SockaddrInet4); ok && from != nil {
++		*from = *sa4
++	}
++	return n, nil
+ }
+ 
+ func RecvfromInet6(fd int, p []byte, flags int, from *syscall.SockaddrInet6) (n int, err error) {
+-	return 0, syscall.ENOSYS
++	n, sa, err := syscall.Recvfrom(fd, p, flags)
++	if err != nil {
++		return 0, err
++	}
++	if sa6, ok := sa.(*syscall.SockaddrInet6); ok && from != nil {
++		*from = *sa6
++	}
++	return n, nil
+ }
+ 
++// The *Inet4 and *Inet6 calls take a nil address as none (not as a nil address of that kind).
++
+ func SendtoInet4(fd int, p []byte, flags int, to *syscall.SockaddrInet4) (err error) {
+-	return syscall.ENOSYS
++	if to == nil {
++		return syscall.Sendto(fd, p, flags, nil)
++	}
++	return syscall.Sendto(fd, p, flags, to)
+ }
+ 
+ func SendtoInet6(fd int, p []byte, flags int, to *syscall.SockaddrInet6) (err error) {
+-	return syscall.ENOSYS
++	if to == nil {
++		return syscall.Sendto(fd, p, flags, nil)
++	}
++	return syscall.Sendto(fd, p, flags, to)
+ }
+ 
+ func SendmsgNInet4(fd int, p, oob []byte, to *syscall.SockaddrInet4, flags int) (n int, err error) {
+-	return 0, syscall.ENOSYS
++	if to == nil {
++		return syscall.SendmsgN(fd, p, oob, nil, flags)
++	}
++	return syscall.SendmsgN(fd, p, oob, to, flags)
+ }
+ 
+ func SendmsgNInet6(fd int, p, oob []byte, to *syscall.SockaddrInet6, flags int) (n int, err error) {
+-	return 0, syscall.ENOSYS
++	if to == nil {
++		return syscall.SendmsgN(fd, p, oob, nil, flags)
++	}
++	return syscall.SendmsgN(fd, p, oob, to, flags)
+ }
+ 
+ func RecvmsgInet4(fd int, p, oob []byte, flags int, from *syscall.SockaddrInet4) (n, oobn int, recvflags int, err error) {
+-	return 0, 0, 0, syscall.ENOSYS
++	n, oobn, recvflags, sa, err := syscall.Recvmsg(fd, p, oob, flags)
++	if sa4, ok := sa.(*syscall.SockaddrInet4); ok && from != nil {
++		*from = *sa4
++	}
++	return n, oobn, recvflags, err
+ }
+ 
+ func RecvmsgInet6(fd int, p, oob []byte, flags int, from *syscall.SockaddrInet6) (n, oobn int, recvflags int, err error) {
+-	return 0, 0, 0, syscall.ENOSYS
++	n, oobn, recvflags, sa, err := syscall.Recvmsg(fd, p, oob, flags)
++	if sa6, ok := sa.(*syscall.SockaddrInet6); ok && from != nil {
++		*from = *sa6
++	}
++	return n, oobn, recvflags, err
+ }
+diff --git a/src/internal/syscall/unix/utimes_wasip1.go b/src/internal/syscall/unix/utimes_wasip1.go
+index a0711b0c..3f9462df 100644
+--- a/src/internal/syscall/unix/utimes_wasip1.go
++++ b/src/internal/syscall/unix/utimes_wasip1.go
+@@ -1,4 +1,4 @@
+-// Copyright 2025 The Go Authors. All rights reserved.
++// Copyright 2024 The Go Authors. All rights reserved.
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+@@ -11,32 +11,14 @@ import (
+ 	"unsafe"
+ )
+ 
+-//go:wasmimport wasi_snapshot_preview1 path_filestat_set_times
+-//go:noescape
+-func path_filestat_set_times(fd int32, flags uint32, path *byte, pathLen size, atim uint64, mtim uint64, fstflags uint32) syscall.Errno
++//go:linkname utimensat syscall.utimensat
++func utimensat(dirfd int, path string, ts *[2]syscall.Timespec, flags int) error
+ 
+ func Utimensat(dirfd int, path string, times *[2]syscall.Timespec, flag int) error {
+ 	if path == "" {
+-		return syscall.EINVAL
++		return syscall.ENOENT
+ 	}
+-	atime := syscall.TimespecToNsec(times[0])
+-	mtime := syscall.TimespecToNsec(times[1])
+-
+-	var fflag uint32
+-	if times[0].Nsec != UTIME_OMIT {
+-		fflag |= syscall.FILESTAT_SET_ATIM
+-	}
+-	if times[1].Nsec != UTIME_OMIT {
+-		fflag |= syscall.FILESTAT_SET_MTIM
+-	}
+-	errno := path_filestat_set_times(
+-		int32(dirfd),
+-		syscall.LOOKUP_SYMLINK_FOLLOW,
+-		unsafe.StringData(path),
+-		size(len(path)),
+-		uint64(atime),
+-		uint64(mtime),
+-		fflag,
+-	)
+-	return errnoErr(errno)
++	return utimensat(dirfd, path, times, flag)
+ }
++
++func unsafePointer(p *byte) unsafe.Pointer { return unsafe.Pointer(p) }
+diff --git a/src/os/exec/lp_unix.go b/src/os/exec/lp_unix.go
+index d3b10cc4..dacc2917 100644
+--- a/src/os/exec/lp_unix.go
++++ b/src/os/exec/lp_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package exec
+ 
+diff --git a/src/os/exec/lp_wasm.go b/src/os/exec/lp_wasm.go
+index 1de9076e..b5ff5025 100644
+--- a/src/os/exec/lp_wasm.go
++++ b/src/os/exec/lp_wasm.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build wasm
++//go:build js && wasm
+ 
+ package exec
+ 
+diff --git a/src/os/executable_procfs.go b/src/os/executable_procfs.go
+index a52631c0..8bd56876 100644
+--- a/src/os/executable_procfs.go
++++ b/src/os/executable_procfs.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build linux
++//go:build linux || wasip1
+ 
+ package os
+ 
+@@ -17,7 +17,7 @@ func executable() (string, error) {
+ 	switch runtime.GOOS {
+ 	default:
+ 		return "", errors.New("Executable not implemented for " + runtime.GOOS)
+-	case "linux", "android":
++	case "linux", "android", "wasip1": // wasip1: collaboCore's guest is Linux
+ 		procfn = "/proc/self/exe"
+ 	}
+ 	path, err := Readlink(procfn)
+diff --git a/src/os/executable_wasm.go b/src/os/executable_wasm.go
+index a88360c1..92556ace 100644
+--- a/src/os/executable_wasm.go
++++ b/src/os/executable_wasm.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build wasm
++//go:build js && wasm
+ 
+ package os
+ 
+diff --git a/src/os/file_open_wasip1.go b/src/os/file_open_wasip1.go
+index f3ef165e..29c5b119 100644
+--- a/src/os/file_open_wasip1.go
++++ b/src/os/file_open_wasip1.go
+@@ -11,21 +11,11 @@ import (
+ 	"syscall"
+ )
+ 
++// collaboCore: paths are the guest's, relative to the real working directory.
+ func open(filePath string, flag int, perm uint32) (int, poll.SysFile, error) {
+ 	if filePath == "" {
+ 		return -1, poll.SysFile{}, syscall.EINVAL
+ 	}
+-	absPath := filePath
+-	// os.(*File).Chdir is emulated by setting the working directory to the
+-	// absolute path that this file was opened at, which is why we have to
+-	// resolve and capture it here.
+-	if filePath[0] != '/' {
+-		wd, err := syscall.Getwd()
+-		if err != nil {
+-			return -1, poll.SysFile{}, err
+-		}
+-		absPath = joinPath(wd, filePath)
+-	}
+-	fd, err := syscall.Open(absPath, flag, perm)
+-	return fd, poll.SysFile{Path: absPath}, err
++	fd, err := syscall.Open(filePath, flag, perm)
++	return fd, poll.SysFile{Path: filePath}, err
+ }
+diff --git a/src/os/file_unix.go b/src/os/file_unix.go
+index 6f9cab78..126f2cf3 100644
+--- a/src/os/file_unix.go
++++ b/src/os/file_unix.go
+@@ -164,7 +164,8 @@ func newFile(fd int, name string, kind newFileKind, nonBlocking bool) *File {
+ 	// perform this check and allow it to be added to the kqueue.
+ 	if kind == kindOpenFile {
+ 		switch runtime.GOOS {
+-		case "darwin", "ios", "dragonfly", "freebsd", "netbsd", "openbsd":
++		case "darwin", "ios", "dragonfly", "freebsd", "netbsd", "openbsd",
++			"wasip1": // collaboCore: the poller (ppoll) takes any file; epoll on Linux refuses these
+ 			var st syscall.Stat_t
+ 			err := ignoringEINTR(func() error {
+ 				return syscall.Fstat(fd, &st)
+diff --git a/src/os/pipe_unix.go b/src/os/pipe_unix.go
+index 5c1a953f..d4c01deb 100644
+--- a/src/os/pipe_unix.go
++++ b/src/os/pipe_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || darwin
++//go:build aix || darwin || wasip1
+ 
+ package os
+ 
+diff --git a/src/os/pipe_wasm.go b/src/os/pipe_wasm.go
+index 87a29b1f..02206333 100644
+--- a/src/os/pipe_wasm.go
++++ b/src/os/pipe_wasm.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build wasm
++//go:build js && wasm
+ 
+ package os
+ 
+diff --git a/src/os/root_openat.go b/src/os/root_openat.go
+index ee786176..00bb665e 100644
+--- a/src/os/root_openat.go
++++ b/src/os/root_openat.go
+@@ -109,7 +109,7 @@ func rootChtimes(r *Root, name string, atime time.Time, mtime time.Time) error {
+ func rootMkdir(r *Root, name string, perm FileMode) error {
+ 	flags := uint(doInRootCreatingDirectory)
+ 	switch runtime.GOOS {
+-	case "linux", "windows", "openbsd":
++	case "linux", "windows", "openbsd", "wasip1": // wasip1: collaboCore's guest is Linux
+ 		// These platforms do not follow "symlink" on "mkdir symlink/".
+ 		// (POSIX.1-2024 4.16 says that the trailing slash should cause
+ 		// resolution to follow the symlink, but we're trying to match
+@@ -185,7 +185,7 @@ func rootMkdirAll(r *Root, fullname string, perm FileMode) error {
+ 	}
+ 	flags := uint(doInRootCreatingDirectory)
+ 	switch runtime.GOOS {
+-	case "linux", "windows", "openbsd":
++	case "linux", "windows", "openbsd", "wasip1":
+ 		flags |= doInRootNoHandleTerminalSlash // see rootMkdir
+ 	}
+ 	_, err := doInRoot(r, fullname, flags, openDirFunc, openLastComponentFunc)
+diff --git a/src/os/stat_wasip1.go b/src/os/stat_wasip1.go
+index dcf2e38d..e64eb404 100644
+--- a/src/os/stat_wasip1.go
++++ b/src/os/stat_wasip1.go
+@@ -12,33 +12,36 @@ import (
+ 	"time"
+ )
+ 
++// collaboCore: Stat_t.Mode is Linux's st_mode, as stat_linux.go reads it.
+ func fillFileStatFromSys(fs *fileStat, name string) {
+ 	fs.name = filepathlite.Base(name)
+ 	fs.size = int64(fs.sys.Size)
+ 	fs.modTime = time.Unix(0, int64(fs.sys.Mtime))
+-
+-	switch fs.sys.Filetype {
+-	case syscall.FILETYPE_BLOCK_DEVICE:
++	fs.mode = FileMode(fs.sys.Mode & 0777)
++	switch fs.sys.Mode & syscall.S_IFMT {
++	case syscall.S_IFBLK:
+ 		fs.mode |= ModeDevice
+-	case syscall.FILETYPE_CHARACTER_DEVICE:
++	case syscall.S_IFCHR:
+ 		fs.mode |= ModeDevice | ModeCharDevice
+-	case syscall.FILETYPE_DIRECTORY:
++	case syscall.S_IFDIR:
+ 		fs.mode |= ModeDir
+-	case syscall.FILETYPE_SOCKET_DGRAM:
+-		fs.mode |= ModeSocket
+-	case syscall.FILETYPE_SOCKET_STREAM:
+-		fs.mode |= ModeSocket
+-	case syscall.FILETYPE_SYMBOLIC_LINK:
++	case syscall.S_IFIFO:
++		fs.mode |= ModeNamedPipe
++	case syscall.S_IFLNK:
+ 		fs.mode |= ModeSymlink
++	case syscall.S_IFREG:
++		// nothing to do
++	case syscall.S_IFSOCK:
++		fs.mode |= ModeSocket
+ 	}
+-
+-	// WASI does not support unix-like permissions, but Go programs are likely
+-	// to expect the permission bits to not be zero so we set defaults to help
+-	// avoid breaking applications that are migrating to WASM.
+-	if fs.sys.Filetype == syscall.FILETYPE_DIRECTORY {
+-		fs.mode |= 0700
+-	} else {
+-		fs.mode |= 0600
++	if fs.sys.Mode&syscall.S_ISGID != 0 {
++		fs.mode |= ModeSetgid
++	}
++	if fs.sys.Mode&syscall.S_ISUID != 0 {
++		fs.mode |= ModeSetuid
++	}
++	if fs.sys.Mode&syscall.S_ISVTX != 0 {
++		fs.mode |= ModeSticky
+ 	}
+ }
+ 
+diff --git a/src/os/sticky_bsd.go b/src/os/sticky_bsd.go
+index a6d93395..e71daf7c 100644
+--- a/src/os/sticky_bsd.go
++++ b/src/os/sticky_bsd.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || darwin || dragonfly || freebsd || (js && wasm) || netbsd || openbsd || solaris || wasip1
++//go:build aix || darwin || dragonfly || freebsd || (js && wasm) || netbsd || openbsd || solaris
+ 
+ package os
+ 
+diff --git a/src/os/sticky_notbsd.go b/src/os/sticky_notbsd.go
+index 1d289b0f..4d2bcfe0 100644
+--- a/src/os/sticky_notbsd.go
++++ b/src/os/sticky_notbsd.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build !aix && !darwin && !dragonfly && !freebsd && !js && !netbsd && !openbsd && !solaris && !wasip1
++//go:build !aix && !darwin && !dragonfly && !freebsd && !js && !netbsd && !openbsd && !solaris
+ 
+ package os
+ 
+diff --git a/src/os/sys_wasip1.go b/src/os/sys_wasip1.go
+index 5a29aa53..e3d41f69 100644
+--- a/src/os/sys_wasip1.go
++++ b/src/os/sys_wasip1.go
+@@ -8,4 +8,4 @@ package os
+ 
+ // supportsCloseOnExec reports whether the platform supports the
+ // O_CLOEXEC flag.
+-const supportsCloseOnExec = false
++const supportsCloseOnExec = true // collaboCore: Open closes every descriptor on exec
+diff --git a/src/syscall/asm_wasip1_wasm.s b/src/syscall/asm_wasip1_wasm.s
+new file mode 100644
+index 00000000..6ea0aab5
+--- /dev/null
++++ b/src/syscall/asm_wasip1_wasm.s
+@@ -0,0 +1,101 @@
++// Copyright 2026 The collaboCore authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++#include "textflag.h"
++
++// collaboForkChild is the vfork child (exec_wasip1.go): the kernel calls it through the table
++// on an instance of its own, with *forkArgs (R0), outside Go's calling convention (no Go stack,
++// no g). It makes the system calls of args.recs in order; when one fails, it stores -errno in
++// args.err and the call's index in args.idx, and exits with 127. The last is execve.
++//
++// R1: the record, R2: the records left, R3: the result. Every Call here is to the import
++// (cmd/internal/obj/wasm: collaboRaw), with its arguments on the WebAssembly stack.
++TEXT ·collaboForkChild(SB),NOSPLIT,$0
++	Get R0
++	I32Load $12
++	Set R1
++	Get R0
++	I32Load $0
++	Set R2
++
++	Block
++	loop:
++		Loop
++			Get R2
++			I32Eqz
++			BrIf $1
++
++			Get R1
++			I32Load $0
++			Get R1
++			I32Load $4
++			Get R1
++			I32Load $8
++			Get R1
++			I32Load $12
++			Get R1
++			I32Load $16
++			Get R1
++			I32Load $20
++			Get R1
++			I32Load $24
++			Call ·linuxSyscall(SB)
++			Set R3
++
++			Get R3
++			I32Const $0
++			I32LtS
++			If
++				Get R1
++				I32Load $28
++				I32Const $1
++				I32And
++				I32Eqz
++				If
++					// args.err = result; args.idx = n - left
++					Get R0
++					Get R3
++					I32Store $4
++					Get R0
++					Get R0
++					I32Load $0
++					Get R2
++					I32Sub
++					I32Store $8
++					I32Const $94 // exit_group
++					I32Const $127
++					I32Const $0
++					I32Const $0
++					I32Const $0
++					I32Const $0
++					I32Const $0
++					Call ·linuxSyscall(SB)
++					Drop
++					Return
++				End
++			End
++
++			Get R1
++			I32Const $32
++			I32Add
++			Set R1
++			Get R2
++			I32Const $1
++			I32Sub
++			Set R2
++			Br loop
++		End
++	End
++
++	// no execve among the records: nothing to run
++	I32Const $94 // exit_group
++	I32Const $127
++	I32Const $0
++	I32Const $0
++	I32Const $0
++	I32Const $0
++	I32Const $0
++	Call ·linuxSyscall(SB)
++	Drop
++	Return
+diff --git a/src/syscall/exec_wasip1.go b/src/syscall/exec_wasip1.go
+new file mode 100644
+index 00000000..9d94ae95
+--- /dev/null
++++ b/src/syscall/exec_wasip1.go
+@@ -0,0 +1,347 @@
++// Copyright 2026 The collaboCore authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build wasip1
++
++package syscall
++
++import (
++	"internal/abi"
++	"internal/bytealg"
++	"runtime"
++	"sync"
++	"unsafe"
++)
++
++// collaboCore: processes. The guest's kernel starts a thread or a vfork child at a function of
++// the program's table, on an instance of its own (the same memory, but not Go's stack, globals
++// or g). So the child is collaboForkChild (asm_wasip1_wasm.s), outside Go's calling convention:
++// it makes the system calls the parent wrote down for it (forkRecord: dup3, chdir, ..., execve)
++// one after the other and, if one fails, leaves its errno in forkArgs and exits. The parent is
++// stopped until the child has exec'd or exited (CLONE_VFORK), and its memory is the child's
++// (CLONE_VM), so it then reads the error from there.
++
++// ForkLock is used to synchronize creation of new file descriptors with fork; see exec_unix.go.
++// Every descriptor this port opens is closed on exec already.
++var ForkLock sync.RWMutex
++
++// SlicePtrFromStrings converts a slice of strings to a slice of
++// pointers to NUL-terminated byte arrays. If any string contains
++// a NUL byte, it returns (nil, [EINVAL]).
++func SlicePtrFromStrings(ss []string) ([]*byte, error) {
++	n := 0
++	for _, s := range ss {
++		if bytealg.IndexByteString(s, 0) != -1 {
++			return nil, EINVAL
++		}
++		n += len(s) + 1 // +1 for NUL
++	}
++	bb := make([]*byte, len(ss)+1)
++	b := make([]byte, n)
++	n = 0
++	for i, s := range ss {
++		bb[i] = &b[n]
++		copy(b[n:], s)
++		n += len(s) + 1
++	}
++	return bb, nil
++}
++
++// collaboForkChild is the vfork child (asm_wasip1_wasm.s), called by the kernel with *forkArgs.
++func collaboForkChild(args uint32)
++
++// forkRecord is a system call the child makes.
++type forkRecord struct {
++	nr    uint32
++	a     [6]uint32
++	flags uint32 // forkIgnore: a failure is not one
++}
++
++const forkIgnore = 1
++
++// forkArgs is what collaboForkChild reads (n, recs) and writes (err, idx).
++type forkArgs struct {
++	n    uint32
++	err  int32 // -errno of the call that failed
++	idx  uint32
++	recs uint32 // *[n]forkRecord
++}
++
++const (
++	_CLONE_VM    = 0x100
++	_CLONE_VFORK = 0x4000
++	_SIGCHLD     = 17
++
++	_TIOCSCTTY  = 0x540e
++	_TIOCNOTTY  = 0x5422
++	_TIOCSPGRP  = 0x5410
++	_SYS_CHROOT = 51
++)
++
++func p32(p *byte) uint32 { return uint32(uintptr(unsafe.Pointer(p))) }
++
++// ptrArray is a NULL-terminated array of 32-bit pointers (argv, envp).
++func ptrArray(bb []*byte) []uint32 {
++	a := make([]uint32, len(bb))
++	for i, b := range bb {
++		if b != nil {
++			a[i] = p32(b)
++		}
++	}
++	return a
++}
++
++// forkExec starts argv0 in a new process.
++func forkExec(argv0 string, argv []string, attr *ProcAttr) (pid int, err error) {
++	if attr == nil {
++		attr = &ProcAttr{}
++	}
++	sys := attr.Sys
++	if sys == nil {
++		sys = &SysProcAttr{}
++	}
++
++	argv0p, err := BytePtrFromString(argv0)
++	if err != nil {
++		return 0, err
++	}
++	argvp, err := SlicePtrFromStrings(argv)
++	if err != nil {
++		return 0, err
++	}
++	envvp, err := SlicePtrFromStrings(attr.Env)
++	if err != nil {
++		return 0, err
++	}
++	argva, envva := ptrArray(argvp), ptrArray(envvp)
++
++	var chroot, dir *byte
++	if sys.Chroot != "" {
++		if chroot, err = BytePtrFromString(sys.Chroot); err != nil {
++			return 0, err
++		}
++	}
++	if attr.Dir != "" {
++		if dir, err = BytePtrFromString(attr.Dir); err != nil {
++			return 0, err
++		}
++	}
++
++	recs := make([]forkRecord, 0, 16+2*len(attr.Files))
++	add := func(flags uint32, nr uintptr, a ...uint32) {
++		r := forkRecord{nr: uint32(nr), flags: flags}
++		copy(r.a[:], a)
++		recs = append(recs, r)
++	}
++	pgid := new(int32)
++	*pgid = int32(sys.Pgid)
++	var emptyMask uint64
++
++	// a new process's session and group, as forkAndExecInChild1 makes them
++	if sys.Setsid {
++		add(0, SYS_SETSID)
++	}
++	if sys.Setpgid || sys.Foreground {
++		add(0, SYS_SETPGID, 0, uint32(sys.Pgid))
++	}
++	if sys.Foreground && sys.Pgid != 0 {
++		add(0, SYS_IOCTL, uint32(int32(sys.Ctty)), _TIOCSPGRP, uint32(uintptr(unsafe.Pointer(pgid))))
++	}
++	// signals: none blocked (caught ones are back to their defaults after execve)
++	add(forkIgnore, SYS_RT_SIGPROCMASK, _SIG_SETMASK, uint32(uintptr(unsafe.Pointer(&emptyMask))), 0, 8)
++	if chroot != nil {
++		add(0, _SYS_CHROOT, p32(chroot))
++	}
++	var groups []uint32
++	if cred := sys.Credential; cred != nil {
++		if !cred.NoSetGroups {
++			groups = append(make([]uint32, 0, len(cred.Groups)+1), cred.Groups...)
++			groups = append(groups, 0) // &groups[0] when there are none
++			add(0, SYS_SETGROUPS, uint32(len(cred.Groups)), uint32(uintptr(unsafe.Pointer(&groups[0]))))
++		}
++		add(0, SYS_SETGID, cred.Gid)
++		add(0, SYS_SETUID, cred.Uid)
++	}
++	if dir != nil {
++		add(0, SYS_CHDIR, p32(dir))
++	}
++
++	// The descriptors (forkAndExecInChild1): pass 1 moves fd[i] < i above them all, so that
++	// pass 2, which puts fd[i] on i, does not overwrite one it still needs.
++	fd := make([]int, len(attr.Files))
++	nextfd := len(attr.Files)
++	for i, ufd := range attr.Files {
++		if nextfd < int(ufd) {
++			nextfd = int(ufd)
++		}
++		fd[i] = int(int32(uint32(ufd)))
++	}
++	nextfd++
++	for i := 0; i < len(fd); i++ {
++		if fd[i] >= 0 && fd[i] < i {
++			add(0, SYS_DUP3, uint32(fd[i]), uint32(nextfd), _O_CLOEXEC)
++			fd[i] = nextfd
++			nextfd++
++		}
++	}
++	for i := 0; i < len(fd); i++ {
++		switch {
++		case fd[i] == -1:
++			add(forkIgnore, SYS_CLOSE, uint32(i))
++		case fd[i] == i:
++			// dup3(i, i) does not clear close-on-exec
++			add(0, SYS_FCNTL, uint32(fd[i]), _F_SETFD, 0)
++		default:
++			// the new descriptor is not closed on exec
++			add(0, SYS_DUP3, uint32(fd[i]), uint32(i), 0)
++		}
++	}
++	if sys.Noctty {
++		add(0, SYS_IOCTL, 0, _TIOCNOTTY, 0)
++	}
++	if sys.Setctty {
++		add(0, SYS_IOCTL, uint32(int32(sys.Ctty)), _TIOCSCTTY, 1)
++	}
++	// The soft limit of open files as it was before rlimit.go raised it, unless someone has
++	// changed it since (exec_linux.go checks this in the child).
++	rlim := origRlimitNofile.Load()
++	if rlim != nil {
++		var lim Rlimit
++		if Getrlimit(RLIMIT_NOFILE, &lim) != nil || (lim.Cur == rlim.Max-1 && lim.Max == rlim.Max) {
++			add(forkIgnore, SYS_PRLIMIT64, 0, RLIMIT_NOFILE, uint32(uintptr(unsafe.Pointer(rlim))), 0)
++		}
++	}
++	add(0, SYS_EXECVE, p32(argv0p), uint32(uintptr(unsafe.Pointer(&argva[0]))), uint32(uintptr(unsafe.Pointer(&envva[0]))))
++
++	args := &forkArgs{
++		n:    uint32(len(recs)),
++		recs: uint32(uintptr(unsafe.Pointer(&recs[0]))),
++	}
++	child := uint32(collaboForkChildIndex())
++
++	ForkLock.Lock()
++	r := linuxSyscall(SYS_CLONE, uintptr(child), uintptr(unsafe.Pointer(args)), _CLONE_VM|_CLONE_VFORK|_SIGCHLD, 0, 0, 0)
++	ForkLock.Unlock()
++
++	runtime.KeepAlive(recs)
++	runtime.KeepAlive(args)
++	runtime.KeepAlive(argv0p)
++	runtime.KeepAlive(argvp)
++	runtime.KeepAlive(envvp)
++	runtime.KeepAlive(argva)
++	runtime.KeepAlive(envva)
++	runtime.KeepAlive(chroot)
++	runtime.KeepAlive(dir)
++	runtime.KeepAlive(pgid)
++	runtime.KeepAlive(&emptyMask)
++	runtime.KeepAlive(groups)
++	runtime.KeepAlive(rlim)
++
++	if r < 0 {
++		return 0, errnoErr(Errno(-r))
++	}
++	pid = int(r)
++	if args.err != 0 {
++		// the child failed before execve, and exited: reap it
++		var status WaitStatus
++		for {
++			if _, err := wait4(pid, &status, 0, nil); err != EINTR {
++				break
++			}
++		}
++		return 0, errnoErr(Errno(-args.err))
++	}
++	return pid, nil
++}
++
++// collaboForkChildIndex is the child's index in the program's table: its PC_F.
++func collaboForkChildIndex() uintptr {
++	return abi.FuncPCABI0(collaboForkChild) >> 16
++}
++
++// Combination of fork and exec, careful to be thread safe.
++func ForkExec(argv0 string, argv []string, attr *ProcAttr) (pid int, err error) {
++	return forkExec(argv0, argv, attr)
++}
++
++// StartProcess wraps [ForkExec] for package os.
++func StartProcess(argv0 string, argv []string, attr *ProcAttr) (pid int, handle uintptr, err error) {
++	pid, err = forkExec(argv0, argv, attr)
++	return pid, 0, err
++}
++
++// Exec invokes the execve(2) system call.
++func Exec(argv0 string, argv []string, envv []string) (err error) {
++	argv0p, err := BytePtrFromString(argv0)
++	if err != nil {
++		return err
++	}
++	argvp, err := SlicePtrFromStrings(argv)
++	if err != nil {
++		return err
++	}
++	envvp, err := SlicePtrFromStrings(envv)
++	if err != nil {
++		return err
++	}
++	argva, envva := ptrArray(argvp), ptrArray(envvp)
++	rlim := origRlimitNofile.Load()
++	if rlim != nil {
++		Setrlimit(RLIMIT_NOFILE, rlim)
++	}
++	_, err = sys3(SYS_EXECVE, uintptr(unsafe.Pointer(argv0p)), uintptr(unsafe.Pointer(&argva[0])), uintptr(unsafe.Pointer(&envva[0])))
++	runtime.KeepAlive(argvp)
++	runtime.KeepAlive(envvp)
++	return err
++}
++
++// rusage32 is the kernel's struct rusage on the guest (32-bit longs).
++type rusage32 struct {
++	utimeSec, utimeUsec int32
++	stimeSec, stimeUsec int32
++	rest                [14]int32
++}
++
++func wait4(pid int, wstatus *WaitStatus, options int, rusage *Rusage) (int, error) {
++	var status int32
++	var ru rusage32
++	wpid, err := sys6(SYS_WAIT4, uintptr(uint32(int32(pid))), uintptr(unsafe.Pointer(&status)), uintptr(options), uintptr(unsafe.Pointer(&ru)), 0, 0)
++	if err != nil {
++		return 0, err
++	}
++	if wstatus != nil {
++		*wstatus = WaitStatus(status)
++	}
++	if rusage != nil {
++		rusage.Utime = Timeval{Sec: int64(ru.utimeSec), Usec: int64(ru.utimeUsec)}
++		rusage.Stime = Timeval{Sec: int64(ru.stimeSec), Usec: int64(ru.stimeUsec)}
++	}
++	return wpid, nil
++}
++
++// Provided by package runtime: time.Sleep, which lets the program's other goroutines run.
++func collaboSleep(ns int64)
++
++// Wait4 waits for a child. The program has one thread, which a blocking wait4 would stop with
++// all its goroutines (the ones that read the child's output, too), so without WNOHANG it asks
++// again and again, sleeping between (from 20 µs up to 5 ms).
++func Wait4(pid int, wstatus *WaitStatus, options int, rusage *Rusage) (wpid int, err error) {
++	if options&_WNOHANG != 0 {
++		return wait4(pid, wstatus, options, rusage)
++	}
++	delay := int64(20e3)
++	for {
++		wpid, err = wait4(pid, wstatus, options|_WNOHANG, rusage)
++		if err == EINTR {
++			continue
++		}
++		if err != nil || wpid != 0 {
++			return wpid, err
++		}
++		collaboSleep(delay)
++		if delay < 5e6 {
++			delay *= 2
++		}
++	}
++}
+diff --git a/src/syscall/fs_wasip1.go b/src/syscall/fs_wasip1.go
+index 2be32b24..adc8cdc0 100644
+--- a/src/syscall/fs_wasip1.go
++++ b/src/syscall/fs_wasip1.go
+@@ -7,21 +7,20 @@
+ package syscall
+ 
+ import (
+-	"internal/stringslite"
++	"internal/byteorder"
+ 	"runtime"
+ 	"structs"
+ 	"unsafe"
+ )
+ 
++// collaboCore: the files are the guest's, through Linux's system calls (linux_wasip1.go): paths
++// as they are, relative to the real working directory (which programs this one starts
++// inherit), permissions, owners and times as Linux keeps them. The WASI names and constants
++// below stay for the code that uses them.
++
+ func init() {
+-	// Try to set stdio to non-blocking mode before the os package
+-	// calls NewFile for each fd. NewFile queries the non-blocking flag
+-	// but doesn't change it, even if the runtime supports non-blocking
+-	// stdio. Since WebAssembly modules are single-threaded, blocking
+-	// system calls temporarily halt execution of the module. If the
+-	// runtime supports non-blocking stdio, the Go runtime is able to
+-	// use the WASI net poller to poll for read/write readiness and is
+-	// able to schedule goroutines while waiting.
++	// As the WASI port did, stdin, stdout and stderr are used without blocking the program
++	// (the poller waits for them), but only as far as this program sees: see virtualNonblock.
+ 	SetNonblock(0, true)
+ 	SetNonblock(1, true)
+ 	SetNonblock(2, true)
+@@ -111,529 +110,200 @@ const (
+ 	FILESTAT_SET_MTIM_NOW = 0x0008
+ )
+ 
+-const (
+-	// Despite the rights being defined as a 64 bits integer in the spec,
+-	// wasmtime crashes the program if we set any of the upper 32 bits.
+-	fullRights  = rights(^uint32(0))
+-	readRights  = rights(RIGHT_FD_READ | RIGHT_FD_READDIR)
+-	writeRights = rights(RIGHT_FD_DATASYNC | RIGHT_FD_WRITE | RIGHT_FD_ALLOCATE | RIGHT_PATH_FILESTAT_SET_SIZE)
+-
+-	// Some runtimes have very strict expectations when it comes to which
+-	// rights can be enabled on files opened by path_open. The fileRights
+-	// constant is used as a mask to retain only bits for operations that
+-	// are supported on files.
+-	fileRights rights = RIGHT_FD_DATASYNC |
+-		RIGHT_FD_READ |
+-		RIGHT_FD_SEEK |
+-		RIGHT_FDSTAT_SET_FLAGS |
+-		RIGHT_FD_SYNC |
+-		RIGHT_FD_TELL |
+-		RIGHT_FD_WRITE |
+-		RIGHT_FD_ADVISE |
+-		RIGHT_FD_ALLOCATE |
+-		RIGHT_PATH_CREATE_DIRECTORY |
+-		RIGHT_PATH_CREATE_FILE |
+-		RIGHT_PATH_LINK_SOURCE |
+-		RIGHT_PATH_LINK_TARGET |
+-		RIGHT_PATH_OPEN |
+-		RIGHT_FD_READDIR |
+-		RIGHT_PATH_READLINK |
+-		RIGHT_PATH_RENAME_SOURCE |
+-		RIGHT_PATH_RENAME_TARGET |
+-		RIGHT_PATH_FILESTAT_GET |
+-		RIGHT_PATH_FILESTAT_SET_SIZE |
+-		RIGHT_PATH_FILESTAT_SET_TIMES |
+-		RIGHT_FD_FILESTAT_GET |
+-		RIGHT_FD_FILESTAT_SET_SIZE |
+-		RIGHT_FD_FILESTAT_SET_TIMES |
+-		RIGHT_PATH_SYMLINK |
+-		RIGHT_PATH_REMOVE_DIRECTORY |
+-		RIGHT_PATH_UNLINK_FILE |
+-		RIGHT_POLL_FD_READWRITE
+-
+-	// Runtimes like wasmtime and wasmedge will refuse to open directories
+-	// if the rights requested by the application exceed the operations that
+-	// can be performed on a directory.
+-	dirRights rights = RIGHT_FD_SEEK |
+-		RIGHT_FDSTAT_SET_FLAGS |
+-		RIGHT_FD_SYNC |
+-		RIGHT_PATH_CREATE_DIRECTORY |
+-		RIGHT_PATH_CREATE_FILE |
+-		RIGHT_PATH_LINK_SOURCE |
+-		RIGHT_PATH_LINK_TARGET |
+-		RIGHT_PATH_OPEN |
+-		RIGHT_FD_READDIR |
+-		RIGHT_PATH_READLINK |
+-		RIGHT_PATH_RENAME_SOURCE |
+-		RIGHT_PATH_RENAME_TARGET |
+-		RIGHT_PATH_FILESTAT_GET |
+-		RIGHT_PATH_FILESTAT_SET_SIZE |
+-		RIGHT_PATH_FILESTAT_SET_TIMES |
+-		RIGHT_FD_FILESTAT_GET |
+-		RIGHT_FD_FILESTAT_SET_TIMES |
+-		RIGHT_PATH_SYMLINK |
+-		RIGHT_PATH_REMOVE_DIRECTORY |
+-		RIGHT_PATH_UNLINK_FILE
+-)
+-
+-// https://github.com/WebAssembly/WASI/blob/a2b96e81c0586125cc4dc79a5be0b78d9a059925/legacy/preview1/docs.md#-fd_closefd-fd---result-errno
+-//
+-//go:wasmimport wasi_snapshot_preview1 fd_close
+-//go:noescape
+-func fd_close(fd int32) Errno
+-
+-// https://github.com/WebAssembly/WASI/blob/a2b96e81c0586125cc4dc79a5be0b78d9a059925/legacy/preview1/docs.md#-fd_filestat_set_sizefd-fd-size-filesize---result-errno
+-//
+-//go:wasmimport wasi_snapshot_preview1 fd_filestat_set_size
+-//go:noescape
+-func fd_filestat_set_size(fd int32, set_size filesize) Errno
+-
+-// https://github.com/WebAssembly/WASI/blob/a2b96e81c0586125cc4dc79a5be0b78d9a059925/legacy/preview1/docs.md#-fd_preadfd-fd-iovs-iovec_array-offset-filesize---resultsize-errno
+-//
+-//go:wasmimport wasi_snapshot_preview1 fd_pread
+-//go:noescape
+-func fd_pread(fd int32, iovs *iovec, iovsLen size, offset filesize, nread *size) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 fd_pwrite
+-//go:noescape
+-func fd_pwrite(fd int32, iovs *iovec, iovsLen size, offset filesize, nwritten *size) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 fd_read
+-//go:noescape
+-func fd_read(fd int32, iovs *iovec, iovsLen size, nread *size) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 fd_readdir
+-//go:noescape
+-func fd_readdir(fd int32, buf *byte, bufLen size, cookie dircookie, nwritten *size) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 fd_seek
+-//go:noescape
+-func fd_seek(fd int32, offset filedelta, whence uint32, newoffset *filesize) Errno
+-
+-// https://github.com/WebAssembly/WASI/blob/a2b96e81c0586125cc4dc79a5be0b78d9a059925/legacy/preview1/docs.md#-fd_fdstat_set_rightsfd-fd-fs_rights_base-rights-fs_rights_inheriting-rights---result-errno
+-//
+-//go:wasmimport wasi_snapshot_preview1 fd_fdstat_set_rights
+-//go:noescape
+-func fd_fdstat_set_rights(fd int32, rightsBase rights, rightsInheriting rights) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 fd_filestat_get
+-//go:noescape
+-func fd_filestat_get(fd int32, buf unsafe.Pointer) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 fd_write
+-//go:noescape
+-func fd_write(fd int32, iovs *iovec, iovsLen size, nwritten *size) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 fd_sync
+-//go:noescape
+-func fd_sync(fd int32) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 path_create_directory
+-//go:noescape
+-func path_create_directory(fd int32, path *byte, pathLen size) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 path_filestat_get
+-//go:noescape
+-func path_filestat_get(fd int32, flags lookupflags, path *byte, pathLen size, buf unsafe.Pointer) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 path_filestat_set_times
+-//go:noescape
+-func path_filestat_set_times(fd int32, flags lookupflags, path *byte, pathLen size, atim timestamp, mtim timestamp, fstflags fstflags) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 path_link
+-//go:noescape
+-func path_link(oldFd int32, oldFlags lookupflags, oldPath *byte, oldPathLen size, newFd int32, newPath *byte, newPathLen size) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 path_readlink
+-//go:noescape
+-func path_readlink(fd int32, path *byte, pathLen size, buf *byte, bufLen size, nwritten *size) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 path_remove_directory
+-//go:noescape
+-func path_remove_directory(fd int32, path *byte, pathLen size) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 path_rename
+-//go:noescape
+-func path_rename(oldFd int32, oldPath *byte, oldPathLen size, newFd int32, newPath *byte, newPathLen size) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 path_symlink
+-//go:noescape
+-func path_symlink(oldPath *byte, oldPathLen size, fd int32, newPath *byte, newPathLen size) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 path_unlink_file
+-//go:noescape
+-func path_unlink_file(fd int32, path *byte, pathLen size) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 path_open
+-//go:noescape
+-func path_open(rootFD int32, dirflags lookupflags, path *byte, pathLen size, oflags oflags, fsRightsBase rights, fsRightsInheriting rights, fsFlags fdflags, fd *int32) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 random_get
+-//go:noescape
+-func random_get(buf *byte, bufLen size) Errno
+-
+-// https://github.com/WebAssembly/WASI/blob/a2b96e81c0586125cc4dc79a5be0b78d9a059925/legacy/preview1/docs.md#-fdstat-record
+-// fdflags must be at offset 2, hence the uint16 type rather than the
+-// fdflags (uint32) type.
+-type fdstat struct {
+-	_                structs.HostLayout
+-	filetype         filetype
+-	fdflags          uint16
+-	rightsBase       rights
+-	rightsInheriting rights
+-}
+-
+-//go:wasmimport wasi_snapshot_preview1 fd_fdstat_get
+-//go:noescape
+-func fd_fdstat_get(fd int32, buf *fdstat) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 fd_fdstat_set_flags
+-//go:noescape
+-func fd_fdstat_set_flags(fd int32, flags fdflags) Errno
+-
+-// fd_fdstat_get_flags is accessed from internal/syscall/unix
++// fd_fdstat_get_flags is accessed from internal/syscall/unix: the descriptor's flags as WASI's
++// fdflags (FDFLAG_*).
+ //go:linkname fd_fdstat_get_flags
+ 
+ func fd_fdstat_get_flags(fd int) (uint32, error) {
+-	var stat fdstat
+-	errno := fd_fdstat_get(int32(fd), &stat)
+-	return uint32(stat.fdflags), errnoErr(errno)
+-}
+-
+-// fd_fdstat_get_type is accessed from net
+-//go:linkname fd_fdstat_get_type
+-
+-func fd_fdstat_get_type(fd int) (uint8, error) {
+-	var stat fdstat
+-	errno := fd_fdstat_get(int32(fd), &stat)
+-	return stat.filetype, errnoErr(errno)
+-}
+-
+-type preopentype = uint8
+-
+-const (
+-	preopentypeDir preopentype = iota
+-)
+-
+-type prestatDir struct {
+-	_         structs.HostLayout
+-	prNameLen size
+-}
+-
+-type prestat struct {
+-	_   structs.HostLayout
+-	typ preopentype
+-	dir prestatDir
+-}
+-
+-//go:wasmimport wasi_snapshot_preview1 fd_prestat_get
+-//go:noescape
+-func fd_prestat_get(fd int32, prestat *prestat) Errno
+-
+-//go:wasmimport wasi_snapshot_preview1 fd_prestat_dir_name
+-//go:noescape
+-func fd_prestat_dir_name(fd int32, path *byte, pathLen size) Errno
+-
+-type opendir struct {
+-	fd   int32
+-	name string
+-}
+-
+-// List of preopen directories that were exposed by the runtime. The first one
+-// is assumed to the be root directory of the file system, and others are seen
+-// as mount points at sub paths of the root.
+-var preopens []opendir
+-
+-// Current working directory. We maintain this as a string and resolve paths in
+-// the code because wasmtime does not allow relative path lookups outside of the
+-// scope of a directory; a previous approach we tried consisted in maintaining
+-// open a file descriptor to the current directory so we could perform relative
+-// path lookups from that location, but it resulted in breaking path resolution
+-// from the current directory to its parent.
+-var cwd string
+-
+-func init() {
+-	dirNameBuf := make([]byte, 256)
+-	// We start looking for preopens at fd=3 because 0, 1, and 2 are reserved
+-	// for standard input and outputs.
+-	for preopenFd := int32(3); ; preopenFd++ {
+-		var prestat prestat
+-
+-		errno := fd_prestat_get(preopenFd, &prestat)
+-		if errno == EBADF {
+-			break
+-		}
+-		if errno == ENOTDIR || prestat.typ != preopentypeDir {
+-			continue
+-		}
+-		if errno != 0 {
+-			panic("fd_prestat: " + errno.Error())
+-		}
+-		if int(prestat.dir.prNameLen) > len(dirNameBuf) {
+-			dirNameBuf = make([]byte, prestat.dir.prNameLen)
+-		}
+-
+-		errno = fd_prestat_dir_name(preopenFd, &dirNameBuf[0], prestat.dir.prNameLen)
+-		if errno != 0 {
+-			panic("fd_prestat_dir_name: " + errno.Error())
+-		}
+-
+-		preopens = append(preopens, opendir{
+-			fd:   preopenFd,
+-			name: string(dirNameBuf[:prestat.dir.prNameLen]),
+-		})
++	fl, err := sys3(SYS_FCNTL, fdarg(fd), _F_GETFL, 0)
++	if err != nil {
++		return 0, err
+ 	}
+-
+-	if cwd, _ = Getenv("PWD"); cwd != "" {
+-		cwd = joinPath("/", cwd)
+-	} else if len(preopens) > 0 {
+-		cwd = preopens[0].name
++	var flags uint32
++	if fl&_O_APPEND != 0 {
++		flags |= FDFLAG_APPEND
+ 	}
+-}
+-
+-// Provided by package runtime.
+-func now() (sec int64, nsec int32)
+-
+-//go:nosplit
+-func appendCleanPath(buf []byte, path string, lookupParent bool) ([]byte, bool) {
+-	i := 0
+-	for i < len(path) {
+-		for i < len(path) && path[i] == '/' {
+-			i++
+-		}
+-
+-		j := i
+-		for j < len(path) && path[j] != '/' {
+-			j++
+-		}
+-
+-		s := path[i:j]
+-		i = j
+-
+-		switch s {
+-		case "":
+-			continue
+-		case ".":
+-			continue
+-		case "..":
+-			if !lookupParent {
+-				k := len(buf)
+-				for k > 0 && buf[k-1] != '/' {
+-					k--
+-				}
+-				for k > 1 && buf[k-1] == '/' {
+-					k--
+-				}
+-				buf = buf[:k]
+-				if k == 0 {
+-					lookupParent = true
+-				} else {
+-					s = ""
+-					continue
+-				}
+-			}
+-		default:
+-			lookupParent = false
+-		}
+-
+-		if len(buf) > 0 && buf[len(buf)-1] != '/' {
+-			buf = append(buf, '/')
+-		}
+-		buf = append(buf, s...)
+-	}
+-	return buf, lookupParent
+-}
+-
+-// joinPath concatenates dir and file paths, producing a cleaned path where
+-// "." and ".." have been removed, unless dir is relative and the references
+-// to parent directories in file represented a location relative to a parent
+-// of dir.
+-//
+-// This function is used for path resolution of all wasi functions expecting
+-// a path argument; the returned string is heap allocated, which we may want
+-// to optimize in the future. Instead of returning a string, the function
+-// could append the result to an output buffer that the functions in this
+-// file can manage to have allocated on the stack (e.g. initializing to a
+-// fixed capacity). Since it will significantly increase code complexity,
+-// we prefer to optimize for readability and maintainability at this time.
+-func joinPath(dir, file string) string {
+-	buf := make([]byte, 0, len(dir)+len(file)+1)
+-	if isAbs(dir) {
+-		buf = append(buf, '/')
+-	}
+-	buf, lookupParent := appendCleanPath(buf, dir, false)
+-	buf, _ = appendCleanPath(buf, file, lookupParent)
+-	// The appendCleanPath function cleans the path so it does not inject
+-	// references to the current directory. If both the dir and file args
+-	// were ".", this results in the output buffer being empty so we handle
+-	// this condition here.
+-	if len(buf) == 0 {
+-		buf = append(buf, '.')
++	if fl&_O_NONBLOCK != 0 || (fd >= 0 && fd < len(virtualNonblock) && virtualNonblock[fd]) {
++		flags |= FDFLAG_NONBLOCK
+ 	}
+-	// If the file ended with a '/' we make sure that the output also ends
+-	// with a '/'. This is needed to ensure that programs have a mechanism
+-	// to represent dereferencing symbolic links pointing to directories.
+-	if buf[len(buf)-1] != '/' && isDir(file) {
+-		buf = append(buf, '/')
++	if fl&_O_SYNC == _O_SYNC {
++		flags |= FDFLAG_SYNC
++	} else if fl&_O_DSYNC != 0 {
++		flags |= FDFLAG_DSYNC
+ 	}
+-	return unsafe.String(&buf[0], len(buf))
+-}
+-
+-func isAbs(path string) bool {
+-	return stringslite.HasPrefix(path, "/")
++	return flags, nil
+ }
+ 
+-func isDir(path string) bool {
+-	return stringslite.HasSuffix(path, "/")
+-}
+-
+-// preparePath returns the preopen file descriptor of the directory to perform
+-// path resolution from, along with the pair of pointer and length for the
+-// relative expression of path from the directory.
+-//
+-// If the path argument is not absolute, it is first appended to the current
+-// working directory before resolution.
+-func preparePath(path string) (int32, *byte, size) {
+-	var dirFd = int32(-1)
+-	var dirName string
+-
+-	dir := "/"
+-	if !isAbs(path) {
+-		dir = cwd
++// openFlags is openmode (O_*, this port's values) as Linux's open flags.
++func openFlags(openmode int) uintptr {
++	var fl uintptr
++	switch openmode & (O_RDONLY | O_WRONLY | O_RDWR) {
++	case O_RDONLY:
++		fl = _O_RDONLY
++	case O_WRONLY:
++		fl = _O_WRONLY
++	case O_RDWR:
++		fl = _O_RDWR
+ 	}
+-	path = joinPath(dir, path)
+-
+-	for _, p := range preopens {
+-		if len(p.name) > len(dirName) && stringslite.HasPrefix(path, p.name) {
+-			dirFd, dirName = p.fd, p.name
+-		}
++	if openmode&O_CREAT != 0 {
++		fl |= _O_CREAT
+ 	}
+-
+-	path = path[len(dirName):]
+-	for isAbs(path) {
+-		path = path[1:]
++	if openmode&O_TRUNC != 0 {
++		fl |= _O_TRUNC
+ 	}
+-	if len(path) == 0 {
+-		path = "."
++	if openmode&O_APPEND != 0 {
++		fl |= _O_APPEND
+ 	}
+-
+-	return dirFd, unsafe.StringData(path), size(len(path))
++	if openmode&O_EXCL != 0 {
++		fl |= _O_EXCL
++	}
++	if openmode&O_SYNC != 0 {
++		fl |= _O_SYNC
++	}
++	if openmode&O_DIRECTORY != 0 {
++		fl |= _O_DIRECTORY
++	}
++	if openmode&O_NOFOLLOW != 0 {
++		fl |= _O_NOFOLLOW
++	}
++	if openmode&O_NONBLOCK != 0 {
++		fl |= _O_NONBLOCK
++	}
++	if openmode&O_NOCTTY != 0 {
++		fl |= _O_NOCTTY
++	}
++	// as Go does on Linux: no descriptor goes to the programs this one starts by accident
++	return fl | _O_CLOEXEC | _O_LARGEFILE
+ }
+ 
+ func Open(path string, openmode int, perm uint32) (int, error) {
+ 	if path == "" {
+-		return -1, EINVAL
++		return -1, ENOENT
+ 	}
+-	dirFd, pathPtr, pathLen := preparePath(path)
+-	return openat(dirFd, pathPtr, pathLen, openmode, perm)
++	return Openat(_AT_FDCWD, path, openmode, perm)
+ }
+ 
+ func Openat(dirFd int, path string, openmode int, perm uint32) (int, error) {
+-	return openat(int32(dirFd), unsafe.StringData(path), size(len(path)), openmode, perm)
+-}
+-
+-func openat(dirFd int32, pathPtr *byte, pathLen size, openmode int, perm uint32) (int, error) {
+-	var oflags oflags
+-	if (openmode & O_CREATE) != 0 {
+-		oflags |= OFLAG_CREATE
+-	}
+-	if (openmode & O_TRUNC) != 0 {
+-		oflags |= OFLAG_TRUNC
+-	}
+-	if (openmode & O_EXCL) != 0 {
+-		oflags |= OFLAG_EXCL
+-	}
+-
+-	var rights rights
+-	switch openmode & (O_RDONLY | O_WRONLY | O_RDWR) {
+-	case O_RDONLY:
+-		rights = fileRights & ^writeRights
+-	case O_WRONLY:
+-		rights = fileRights & ^readRights
+-	case O_RDWR:
+-		rights = fileRights
++	p, err := cstring(path)
++	if err != nil {
++		return -1, err
+ 	}
+-
+-	if (openmode & O_DIRECTORY) != 0 {
+-		if openmode&(O_WRONLY|O_RDWR) != 0 {
+-			return -1, EISDIR
+-		}
+-		oflags |= OFLAG_DIRECTORY
+-		rights &= dirRights
+-	}
+-
+-	var fdflags fdflags
+-	if (openmode & O_APPEND) != 0 {
+-		fdflags |= FDFLAG_APPEND
+-	}
+-	if (openmode & O_SYNC) != 0 {
+-		fdflags |= FDFLAG_SYNC
+-	}
+-
+-	var lflags lookupflags
+-	if openmode&O_NOFOLLOW == 0 {
+-		lflags = LOOKUP_SYMLINK_FOLLOW
+-	}
+-
+-	var fd int32
+-	errno := path_open(
+-		dirFd,
+-		lflags,
+-		pathPtr,
+-		pathLen,
+-		oflags,
+-		rights,
+-		fileRights,
+-		fdflags,
+-		&fd,
+-	)
+-	if errno == EISDIR && oflags == 0 && fdflags == 0 && ((rights & writeRights) == 0) {
+-		// wasmtime and wasmedge will error if attempting to open a directory
+-		// because we are asking for too many rights. However, we cannot
+-		// determine ahead of time if the path we are about to open is a
+-		// directory, so instead we fallback to a second call to path_open with
+-		// a more limited set of rights.
+-		//
+-		// This approach is subject to a race if the file system is modified
+-		// concurrently, so we also inject OFLAG_DIRECTORY to ensure that we do
+-		// not accidentally open a file which is not a directory.
+-		errno = path_open(
+-			dirFd,
+-			LOOKUP_SYMLINK_FOLLOW,
+-			pathPtr,
+-			pathLen,
+-			oflags|OFLAG_DIRECTORY,
+-			rights&dirRights,
+-			fileRights,
+-			fdflags,
+-			&fd,
+-		)
+-	}
+-	return int(fd), errnoErr(errno)
++	return sysRetry(SYS_OPENAT, fdarg(dirFd), uintptr(unsafe.Pointer(p)), openFlags(openmode), uintptr(perm), 0, 0)
+ }
+ 
+ func Close(fd int) error {
+-	errno := fd_close(int32(fd))
+-	return errnoErr(errno)
++	_, err := sys3(SYS_CLOSE, fdarg(fd), 0, 0)
++	return err
+ }
+ 
+ func CloseOnExec(fd int) {
+-	// nothing to do - no exec
++	sys3(SYS_FCNTL, fdarg(fd), _F_SETFD, _FD_CLOEXEC)
+ }
+ 
+ func Mkdir(path string, perm uint32) error {
++	return mkdirat(_AT_FDCWD, path, perm)
++}
++
++// mkdirat is accessed from internal/syscall/unix.
++//go:linkname mkdirat
++
++func mkdirat(dirfd int, path string, perm uint32) error {
+ 	if path == "" {
+-		return EINVAL
++		return ENOENT
+ 	}
+-	dirFd, pathPtr, pathLen := preparePath(path)
+-	errno := path_create_directory(dirFd, pathPtr, pathLen)
+-	return errnoErr(errno)
++	p, err := cstring(path)
++	if err != nil {
++		return err
++	}
++	_, err = sys3(SYS_MKDIRAT, fdarg(dirfd), uintptr(unsafe.Pointer(p)), uintptr(perm))
++	return err
+ }
+ 
++// ReadDir reads the entries of the directory fd from cookie on into buf, as WASI's fd_readdir
++// writes them (Dirent: next cookie, inode, name length, type, then the name), complete entries
++// only: Linux's getdents64 from the offset cookie (an entry's d_off is the next one's cookie).
+ func ReadDir(fd int, buf []byte, cookie dircookie) (int, error) {
+-	var nwritten size
+-	errno := fd_readdir(int32(fd), &buf[0], size(len(buf)), cookie, &nwritten)
+-	return int(nwritten), errnoErr(errno)
++	if len(buf) < 24 {
++		return 0, EINVAL
++	}
++	if _, err := Seek(fd, int64(cookie), WHENCE_SET); err != nil {
++		return 0, err
++	}
++	tmp := make([]byte, len(buf))
++	n, err := sysRetry(SYS_GETDENTS64, fdarg(fd), uintptr(unsafe.Pointer(&tmp[0])), uintptr(len(tmp)), 0, 0, 0)
++	if err != nil {
++		return 0, err
++	}
++	out := 0
++	for off := 0; off+19 <= n; {
++		// struct linux_dirent64 { u64 d_ino; s64 d_off; u16 d_reclen; u8 d_type; char d_name[]; }
++		ino := byteorder.LEUint64(tmp[off:])
++		next := byteorder.LEUint64(tmp[off+8:])
++		reclen := int(byteorder.LEUint16(tmp[off+16:]))
++		typ := tmp[off+18]
++		if reclen < 19 || off+reclen > n {
++			break
++		}
++		name := tmp[off+19 : off+reclen]
++		for i, c := range name {
++			if c == 0 {
++				name = name[:i]
++				break
++			}
++		}
++		if out+24+len(name) > len(buf) {
++			break
++		}
++		byteorder.LEPutUint64(buf[out:], next)
++		byteorder.LEPutUint64(buf[out+8:], ino)
++		byteorder.LEPutUint32(buf[out+16:], uint32(len(name)))
++		buf[out+20] = direntFiletype(typ)
++		buf[out+21], buf[out+22], buf[out+23] = 0, 0, 0
++		copy(buf[out+24:], name)
++		out += 24 + len(name)
++		off += reclen
++	}
++	if out == 0 && n > 0 {
++		return 0, EINVAL // buf is too small for the next entry
++	}
++	return out, nil
++}
++
++// ReadDirent reads entries of the directory fd from its offset on into buf, as ReadDir writes them
++// (ParseDirent's format), and moves the offset past them, as getdents does on Unix.
++func ReadDirent(fd int, buf []byte) (int, error) {
++	off, err := Seek(fd, 0, WHENCE_CUR)
++	if err != nil {
++		return 0, err
++	}
++	n, err := ReadDir(fd, buf, dircookie(off))
++	if err != nil || n == 0 {
++		return n, err
++	}
++	last := 0
++	for o := 0; o < n; o += 24 + int(byteorder.LEUint32(buf[o+16:])) {
++		last = o
++	}
++	_, err = Seek(fd, int64(byteorder.LEUint64(buf[last:])), WHENCE_SET)
++	return n, err
++}
++
++func direntFiletype(dtype byte) uint8 {
++	switch dtype {
++	case 2: // DT_CHR
++		return FILETYPE_CHARACTER_DEVICE
++	case 4: // DT_DIR
++		return FILETYPE_DIRECTORY
++	case 6: // DT_BLK
++		return FILETYPE_BLOCK_DEVICE
++	case 8: // DT_REG
++		return FILETYPE_REGULAR_FILE
++	case 10: // DT_LNK
++		return FILETYPE_SYMBOLIC_LINK
++	case 12: // DT_SOCK
++		return FILETYPE_SOCKET_STREAM
++	}
++	return FILETYPE_UNKNOWN // a FIFO too: os then asks Lstat
+ }
+ 
+ type Stat_t struct {
+@@ -646,143 +316,198 @@ type Stat_t struct {
+ 	Mtime    uint64
+ 	Ctime    uint64
+ 
++	// Mode is Linux's st_mode: the type (S_IFMT) and the permission bits.
+ 	Mode int
+ 
+-	// Uid and Gid are always zero on wasip1 platforms
+ 	Uid uint32
+ 	Gid uint32
++
++	// collaboCore: the rest of what Linux says.
++	Rdev    uint64
++	Blksize int64
++	Blocks  int64
++}
++
++// fstatat is Linux's statx: also accessed from internal/syscall/unix.
++//go:linkname fstatat
++
++func fstatat(dirfd int, path string, st *Stat_t, flags int) error {
++	p, err := cstring(path)
++	if err != nil {
++		return err
++	}
++	var stx [256]byte
++	const statxBasicStats = 0x7ff
++	if _, err := sysRetry(SYS_STATX, fdarg(dirfd), uintptr(unsafe.Pointer(p)), uintptr(flags), statxBasicStats, uintptr(unsafe.Pointer(&stx[0])), 0); err != nil {
++		return err
++	}
++	*st = Stat_t{}
++	mode := uint32(byteorder.LEUint16(stx[28:]))
++	st.Mode = int(mode)
++	st.Nlink = uint64(byteorder.LEUint32(stx[16:]))
++	st.Uid = byteorder.LEUint32(stx[20:])
++	st.Gid = byteorder.LEUint32(stx[24:])
++	st.Ino = byteorder.LEUint64(stx[32:])
++	st.Size = byteorder.LEUint64(stx[40:])
++	st.Blocks = int64(byteorder.LEUint64(stx[48:]))
++	st.Blksize = int64(byteorder.LEUint32(stx[4:]))
++	stamp := func(off int) uint64 {
++		return uint64(int64(byteorder.LEUint64(stx[off:]))*1e9 + int64(byteorder.LEUint32(stx[off+8:])))
++	}
++	st.Atime = stamp(64)
++	st.Ctime = stamp(96)
++	st.Mtime = stamp(112)
++	st.Rdev = mkdev(byteorder.LEUint32(stx[128:]), byteorder.LEUint32(stx[132:]))
++	st.Dev = mkdev(byteorder.LEUint32(stx[136:]), byteorder.LEUint32(stx[140:]))
++	switch mode & S_IFMT {
++	case S_IFBLK:
++		st.Filetype = FILETYPE_BLOCK_DEVICE
++	case S_IFCHR:
++		st.Filetype = FILETYPE_CHARACTER_DEVICE
++	case S_IFDIR:
++		st.Filetype = FILETYPE_DIRECTORY
++	case S_IFREG:
++		st.Filetype = FILETYPE_REGULAR_FILE
++	case S_IFSOCK:
++		st.Filetype = FILETYPE_SOCKET_STREAM
++	case S_IFLNK:
++		st.Filetype = FILETYPE_SYMBOLIC_LINK
++	default:
++		st.Filetype = FILETYPE_UNKNOWN
++	}
++	return nil
++}
++
++// mkdev is Linux's makedev.
++func mkdev(major, minor uint32) uint64 {
++	return uint64(major&0xfffff000)<<32 | uint64(major&0xfff)<<8 | uint64(minor&0xffffff00)<<12 | uint64(minor&0xff)
+ }
+ 
+ func Stat(path string, st *Stat_t) error {
+ 	if path == "" {
+-		return EINVAL
++		return ENOENT
+ 	}
+-	dirFd, pathPtr, pathLen := preparePath(path)
+-	errno := path_filestat_get(dirFd, LOOKUP_SYMLINK_FOLLOW, pathPtr, pathLen, unsafe.Pointer(st))
+-	setDefaultMode(st)
+-	return errnoErr(errno)
++	return fstatat(_AT_FDCWD, path, st, 0)
+ }
+ 
+ func Lstat(path string, st *Stat_t) error {
+ 	if path == "" {
+-		return EINVAL
++		return ENOENT
+ 	}
+-	dirFd, pathPtr, pathLen := preparePath(path)
+-	errno := path_filestat_get(dirFd, 0, pathPtr, pathLen, unsafe.Pointer(st))
+-	setDefaultMode(st)
+-	return errnoErr(errno)
++	return fstatat(_AT_FDCWD, path, st, _AT_SYMLINK_NOFOLLOW)
+ }
+ 
+ func Fstat(fd int, st *Stat_t) error {
+-	errno := fd_filestat_get(int32(fd), unsafe.Pointer(st))
+-	setDefaultMode(st)
+-	return errnoErr(errno)
+-}
+-
+-func setDefaultMode(st *Stat_t) {
+-	// WASI does not support unix-like permissions, but Go programs are likely
+-	// to expect the permission bits to not be zero so we set defaults to help
+-	// avoid breaking applications that are migrating to WASM.
+-	if st.Filetype == FILETYPE_DIRECTORY {
+-		st.Mode = 0700
+-	} else {
+-		st.Mode = 0600
+-	}
++	return fstatat(fd, "", st, _AT_EMPTY_PATH)
+ }
+ 
+ func Unlink(path string) error {
+-	if path == "" {
+-		return EINVAL
+-	}
+-	dirFd, pathPtr, pathLen := preparePath(path)
+-	errno := path_unlink_file(dirFd, pathPtr, pathLen)
+-	return errnoErr(errno)
++	return unlinkat(_AT_FDCWD, path, 0)
+ }
+ 
+ func Rmdir(path string) error {
++	return unlinkat(_AT_FDCWD, path, _AT_REMOVEDIR)
++}
++
++// unlinkat is accessed from internal/syscall/unix.
++//go:linkname unlinkat
++
++func unlinkat(dirfd int, path string, flags int) error {
+ 	if path == "" {
+-		return EINVAL
++		return ENOENT
++	}
++	p, err := cstring(path)
++	if err != nil {
++		return err
+ 	}
+-	dirFd, pathPtr, pathLen := preparePath(path)
+-	errno := path_remove_directory(dirFd, pathPtr, pathLen)
+-	return errnoErr(errno)
++	_, err = sys3(SYS_UNLINKAT, fdarg(dirfd), uintptr(unsafe.Pointer(p)), uintptr(flags))
++	return err
+ }
+ 
+ func Chmod(path string, mode uint32) error {
+-	var stat Stat_t
+-	return Stat(path, &stat)
++	p, err := cstring(path)
++	if err != nil {
++		return err
++	}
++	_, err = sys3(SYS_FCHMODAT, _AT_FDCWD&0xffffffff, uintptr(unsafe.Pointer(p)), uintptr(mode))
++	return err
+ }
+ 
+ func Fchmod(fd int, mode uint32) error {
+-	var stat Stat_t
+-	return Fstat(fd, &stat)
++	_, err := sys3(SYS_FCHMOD, fdarg(fd), uintptr(mode), 0)
++	return err
++}
++
++func fchownat(dirfd int, path string, uid, gid, flags int) error {
++	p, err := cstring(path)
++	if err != nil {
++		return err
++	}
++	_, err = sys6(SYS_FCHOWNAT, fdarg(dirfd), uintptr(unsafe.Pointer(p)), uintptr(uint32(int32(uid))), uintptr(uint32(int32(gid))), uintptr(flags), 0)
++	return err
+ }
+ 
+ func Chown(path string, uid, gid int) error {
+-	return ENOSYS
++	return fchownat(_AT_FDCWD, path, uid, gid, 0)
+ }
+ 
+ func Fchown(fd int, uid, gid int) error {
+-	return ENOSYS
++	_, err := sys3(SYS_FCHOWN, fdarg(fd), uintptr(uint32(int32(uid))), uintptr(uint32(int32(gid))))
++	return err
+ }
+ 
+ func Lchown(path string, uid, gid int) error {
+-	return ENOSYS
++	return fchownat(_AT_FDCWD, path, uid, gid, _AT_SYMLINK_NOFOLLOW)
++}
++
++// utimensat is accessed from internal/syscall/unix.
++//go:linkname utimensat
++
++func utimensat(dirfd int, path string, ts *[2]Timespec, flags int) error {
++	p, err := cstring(path)
++	if err != nil {
++		return err
++	}
++	_, err = sys6(SYS_UTIMENSAT, fdarg(dirfd), uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(ts)), uintptr(flags), 0, 0)
++	return err
+ }
+ 
+ func UtimesNano(path string, ts []Timespec) error {
+-	// UTIME_OMIT value must match internal/syscall/unix/at_wasip1.go
+-	const UTIME_OMIT = -0x2
+-	if path == "" {
++	if len(ts) != 2 {
+ 		return EINVAL
+ 	}
+-	dirFd, pathPtr, pathLen := preparePath(path)
+-	atime := TimespecToNsec(ts[0])
+-	mtime := TimespecToNsec(ts[1])
+-	if ts[0].Nsec == UTIME_OMIT || ts[1].Nsec == UTIME_OMIT {
+-		var st Stat_t
+-		if err := Stat(path, &st); err != nil {
+-			return err
+-		}
+-		if ts[0].Nsec == UTIME_OMIT {
+-			atime = int64(st.Atime)
+-		}
+-		if ts[1].Nsec == UTIME_OMIT {
+-			mtime = int64(st.Mtime)
+-		}
++	if path == "" {
++		return ENOENT
+ 	}
+-	errno := path_filestat_set_times(
+-		dirFd,
+-		LOOKUP_SYMLINK_FOLLOW,
+-		pathPtr,
+-		pathLen,
+-		timestamp(atime),
+-		timestamp(mtime),
+-		FILESTAT_SET_ATIM|FILESTAT_SET_MTIM,
+-	)
+-	return errnoErr(errno)
++	return utimensat(_AT_FDCWD, path, (*[2]Timespec)(ts), 0)
+ }
+ 
+ func Rename(from, to string) error {
+ 	if from == "" || to == "" {
+-		return EINVAL
++		return ENOENT
+ 	}
+-	oldDirFd, oldPathPtr, oldPathLen := preparePath(from)
+-	newDirFd, newPathPtr, newPathLen := preparePath(to)
+-	errno := path_rename(
+-		oldDirFd,
+-		oldPathPtr,
+-		oldPathLen,
+-		newDirFd,
+-		newPathPtr,
+-		newPathLen,
+-	)
+-	return errnoErr(errno)
++	return renameat(_AT_FDCWD, from, _AT_FDCWD, to)
++}
++
++// renameat is accessed from internal/syscall/unix.
++//go:linkname renameat
++
++func renameat(olddirfd int, oldpath string, newdirfd int, newpath string) error {
++	op, err := cstring(oldpath)
++	if err != nil {
++		return err
++	}
++	np, err := cstring(newpath)
++	if err != nil {
++		return err
++	}
++	_, err = sys6(SYS_RENAMEAT2, fdarg(olddirfd), uintptr(unsafe.Pointer(op)), fdarg(newdirfd), uintptr(unsafe.Pointer(np)), 0, 0)
++	return err
+ }
+ 
+ func Truncate(path string, length int64) error {
+ 	if path == "" {
+-		return EINVAL
++		return ENOENT
+ 	}
+ 	fd, err := Open(path, O_WRONLY, 0)
+ 	if err != nil {
+@@ -793,163 +518,219 @@ func Truncate(path string, length int64) error {
+ }
+ 
+ func Ftruncate(fd int, length int64) error {
+-	errno := fd_filestat_set_size(int32(fd), filesize(length))
+-	return errnoErr(errno)
++	_, err := sys3(SYS_FTRUNCATE, fdarg(fd), uintptr(uint32(length)), uintptr(uint32(length>>32)))
++	return err
+ }
+ 
+ const ImplementsGetwd = true
+ 
+ func Getwd() (string, error) {
+-	return cwd, nil
++	var buf [4096]byte
++	n, err := sys3(SYS_GETCWD, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 0)
++	if err != nil {
++		return "", err
++	}
++	// Linux returns the length with the NUL; "(unreachable)" paths do not start with '/'
++	if n < 1 || buf[0] != '/' {
++		return "", ENOENT
++	}
++	return string(buf[:n-1]), nil
+ }
+ 
+ func Chdir(path string) error {
+ 	if path == "" {
+-		return EINVAL
++		return ENOENT
+ 	}
+-
+-	dir := "/"
+-	if !isAbs(path) {
+-		dir = cwd
++	p, err := cstring(path)
++	if err != nil {
++		return err
+ 	}
+-	path = joinPath(dir, path)
++	_, err = sys3(SYS_CHDIR, uintptr(unsafe.Pointer(p)), 0, 0)
++	return err
++}
+ 
+-	var stat Stat_t
+-	dirFd, pathPtr, pathLen := preparePath(path)
+-	errno := path_filestat_get(dirFd, LOOKUP_SYMLINK_FOLLOW, pathPtr, pathLen, unsafe.Pointer(&stat))
+-	if errno != 0 {
+-		return errnoErr(errno)
+-	}
+-	if stat.Filetype != FILETYPE_DIRECTORY {
+-		return ENOTDIR
+-	}
+-	cwd = path
+-	return nil
++func Fchdir(fd int) error {
++	_, err := sys3(SYS_FCHDIR, fdarg(fd), 0, 0)
++	return err
+ }
+ 
+ func Readlink(path string, buf []byte) (n int, err error) {
++	return readlinkat(_AT_FDCWD, path, buf)
++}
++
++// readlinkat is accessed from internal/syscall/unix.
++//go:linkname readlinkat
++
++func readlinkat(dirfd int, path string, buf []byte) (int, error) {
+ 	if path == "" {
+-		return 0, EINVAL
++		return 0, ENOENT
+ 	}
+ 	if len(buf) == 0 {
+ 		return 0, nil
+ 	}
+-	dirFd, pathPtr, pathLen := preparePath(path)
+-	var nwritten size
+-	errno := path_readlink(
+-		dirFd,
+-		pathPtr,
+-		pathLen,
+-		&buf[0],
+-		size(len(buf)),
+-		&nwritten,
+-	)
+-	// For some reason wasmtime returns ERANGE when the output buffer is
+-	// shorter than the symbolic link value. os.Readlink expects a nil
+-	// error and uses the fact that n is greater or equal to the buffer
+-	// length to assume that it needs to try again with a larger size.
+-	// This condition is handled in os.Readlink.
+-	return int(nwritten), errnoErr(errno)
++	p, err := cstring(path)
++	if err != nil {
++		return 0, err
++	}
++	return sys6(SYS_READLINKAT, fdarg(dirfd), uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 0, 0)
+ }
+ 
+ func Link(path, link string) error {
+ 	if path == "" || link == "" {
+-		return EINVAL
++		return ENOENT
+ 	}
+-	oldDirFd, oldPathPtr, oldPathLen := preparePath(path)
+-	newDirFd, newPathPtr, newPathLen := preparePath(link)
+-	errno := path_link(
+-		oldDirFd,
+-		0,
+-		oldPathPtr,
+-		oldPathLen,
+-		newDirFd,
+-		newPathPtr,
+-		newPathLen,
+-	)
+-	return errnoErr(errno)
++	return linkat(_AT_FDCWD, path, _AT_FDCWD, link, 0)
++}
++
++// linkat is accessed from internal/syscall/unix.
++//go:linkname linkat
++
++func linkat(olddirfd int, oldpath string, newdirfd int, newpath string, flags int) error {
++	op, err := cstring(oldpath)
++	if err != nil {
++		return err
++	}
++	np, err := cstring(newpath)
++	if err != nil {
++		return err
++	}
++	_, err = sys6(SYS_LINKAT, fdarg(olddirfd), uintptr(unsafe.Pointer(op)), fdarg(newdirfd), uintptr(unsafe.Pointer(np)), uintptr(flags), 0)
++	return err
+ }
+ 
+ func Symlink(path, link string) error {
+ 	if path == "" || link == "" {
+-		return EINVAL
++		return ENOENT
+ 	}
+-	dirFd, pathPtr, pathlen := preparePath(link)
+-	errno := path_symlink(
+-		unsafe.StringData(path),
+-		size(len(path)),
+-		dirFd,
+-		pathPtr,
+-		pathlen,
+-	)
+-	return errnoErr(errno)
++	return symlinkat(path, _AT_FDCWD, link)
+ }
+ 
+-func Fsync(fd int) error {
+-	errno := fd_sync(int32(fd))
+-	return errnoErr(errno)
+-}
++// symlinkat is accessed from internal/syscall/unix.
++//go:linkname symlinkat
+ 
+-func makeIOVec(b []byte) *iovec {
+-	return &iovec{
+-		buf:    uintptr32(uintptr(unsafe.Pointer(unsafe.SliceData(b)))),
+-		bufLen: size(len(b)),
++func symlinkat(oldpath string, newdirfd int, newpath string) error {
++	op, err := cstring(oldpath)
++	if err != nil {
++		return err
+ 	}
++	np, err := cstring(newpath)
++	if err != nil {
++		return err
++	}
++	_, err = sys3(SYS_SYMLINKAT, uintptr(unsafe.Pointer(op)), fdarg(newdirfd), uintptr(unsafe.Pointer(np)))
++	return err
++}
++
++func Fsync(fd int) error {
++	_, err := sys3(SYS_FSYNC, fdarg(fd), 0, 0)
++	return err
+ }
+ 
+ func Read(fd int, b []byte) (int, error) {
+-	var nread size
+-	errno := fd_read(int32(fd), makeIOVec(b), 1, &nread)
++	if fd >= 0 && fd < len(virtualNonblock) && virtualNonblock[fd] {
++		if !readable(fd) {
++			return -1, EAGAIN
++		}
++	} else {
++		waitBlocking(fd, _POLLIN)
++	}
++	n, err := sys3(SYS_READ, fdarg(fd), uintptr(unsafe.Pointer(unsafe.SliceData(b))), uintptr(len(b)))
+ 	runtime.KeepAlive(b)
+-	return int(nread), errnoErr(errno)
++	return n, err
+ }
+ 
+ func Write(fd int, b []byte) (int, error) {
+-	var nwritten size
+-	errno := fd_write(int32(fd), makeIOVec(b), 1, &nwritten)
++	if fd > 2 {
++		// (stdout and stderr: as they are, which is what the console wants)
++		waitBlocking(fd, _POLLOUT)
++	}
++	n, err := sys3(SYS_WRITE, fdarg(fd), uintptr(unsafe.Pointer(unsafe.SliceData(b))), uintptr(len(b)))
+ 	runtime.KeepAlive(b)
+-	return int(nwritten), errnoErr(errno)
++	return n, err
+ }
+ 
+ func Pread(fd int, b []byte, offset int64) (int, error) {
+-	var nread size
+-	errno := fd_pread(int32(fd), makeIOVec(b), 1, filesize(offset), &nread)
++	n, err := sys6(SYS_PREAD64, fdarg(fd), uintptr(unsafe.Pointer(unsafe.SliceData(b))), uintptr(len(b)), uintptr(uint32(offset)), uintptr(uint32(offset>>32)), 0)
+ 	runtime.KeepAlive(b)
+-	return int(nread), errnoErr(errno)
++	return n, err
+ }
+ 
+ func Pwrite(fd int, b []byte, offset int64) (int, error) {
+-	var nwritten size
+-	errno := fd_pwrite(int32(fd), makeIOVec(b), 1, filesize(offset), &nwritten)
++	n, err := sys6(SYS_PWRITE64, fdarg(fd), uintptr(unsafe.Pointer(unsafe.SliceData(b))), uintptr(len(b)), uintptr(uint32(offset)), uintptr(uint32(offset>>32)), 0)
+ 	runtime.KeepAlive(b)
+-	return int(nwritten), errnoErr(errno)
++	return n, err
+ }
+ 
+ func Seek(fd int, offset int64, whence int) (int64, error) {
+-	var newoffset filesize
+-	errno := fd_seek(int32(fd), filedelta(offset), uint32(whence), &newoffset)
+-	return int64(newoffset), errnoErr(errno)
++	var result int64
++	_, err := sys6(SYS_LSEEK, fdarg(fd), uintptr(uint32(offset>>32)), uintptr(uint32(offset)), uintptr(unsafe.Pointer(&result)), uintptr(whence), 0)
++	if err != nil {
++		return -1, err
++	}
++	return result, nil
+ }
+ 
+ func Dup(fd int) (int, error) {
+-	return 0, ENOSYS
++	return sys3(SYS_FCNTL, fdarg(fd), _F_DUPFD_CLOEXEC, 0)
+ }
+ 
+ func Dup2(fd, newfd int) error {
+-	return ENOSYS
++	if fd == newfd {
++		_, err := sys3(SYS_FCNTL, fdarg(fd), _F_GETFD, 0)
++		return err
++	}
++	return Dup3(fd, newfd, 0)
++}
++
++// Dup3 takes O_CLOEXEC as its flag.
++func Dup3(oldfd, newfd, flags int) error {
++	fl := uintptr(0)
++	if flags&O_CLOEXEC != 0 {
++		fl = _O_CLOEXEC
++	}
++	_, err := sys3(SYS_DUP3, fdarg(oldfd), fdarg(newfd), fl)
++	return err
+ }
+ 
++// Pipe makes a pipe: fd[0] to read, fd[1] to write, closed on exec.
+ func Pipe(fd []int) error {
+-	return ENOSYS
++	if len(fd) != 2 {
++		return EINVAL
++	}
++	var p [2]int32
++	if _, err := sys3(SYS_PIPE2, uintptr(unsafe.Pointer(&p)), _O_CLOEXEC, 0); err != nil {
++		return err
++	}
++	fd[0], fd[1] = int(p[0]), int(p[1])
++	return nil
++}
++
++// Flock is Linux's flock (LOCK_SH, LOCK_EX, LOCK_UN, LOCK_NB).
++func Flock(fd int, how int) error {
++	_, err := sysRetry(SYS_FLOCK, fdarg(fd), uintptr(how), 0, 0, 0, 0)
++	return err
+ }
+ 
++const (
++	LOCK_SH = 0x1
++	LOCK_EX = 0x2
++	LOCK_NB = 0x4
++	LOCK_UN = 0x8
++)
++
+ func RandomGet(b []byte) error {
+-	// random_get in WASI preview1 takes a 32-bit length.
+-	// If b is larger than 32-bit, return EINVAL. Otherwise overflow occurs,
+-	// e.g. if b is exactly 2^32 byte long, no data will be written to b.
+-	if uint64(len(b)) > uint64(^size(0)) {
+-		return EINVAL
++	for len(b) > 0 {
++		n, err := sysRetry(SYS_GETRANDOM, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), 0, 0, 0, 0)
++		if err != nil {
++			return err
++		}
++		b = b[n:]
+ 	}
+-	errno := random_get(unsafe.SliceData(b), size(len(b)))
+-	return errnoErr(errno)
++	return nil
+ }
++
++// O_NONBLOCK and O_NOCTTY are Linux's, beyond the WASI port's flags.
++const (
++	O_NONBLOCK = 0x800000
++	O_NOCTTY   = 0x1000000
++)
+diff --git a/src/syscall/linux_wasip1.go b/src/syscall/linux_wasip1.go
+new file mode 100644
+index 00000000..66b94607
+--- /dev/null
++++ b/src/syscall/linux_wasip1.go
+@@ -0,0 +1,286 @@
++// Copyright 2026 The collaboCore authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build wasip1
++
++package syscall
++
++import "unsafe"
++
++// collaboCore: a GOOS=wasip1 program runs as the guest's own program. The guest is Linux on
++// WebAssembly (wasm32, asm-generic system calls, 64-bit time): the program's only import is the
++// kernel's system call, which takes six 32-bit arguments and returns the result, or -errno.
++// What WASI preview 1 lacked (processes, pipes, dup, permissions, owners, a real working
++// directory, sockets, signals) is there: this file and the others with _wasip1 call it.
++
++//go:wasmimport linux syscall
++//go:noescape
++func linuxSyscall(nr, a0, a1, a2, a3, a4, a5 uintptr) int32
++
++// The guest's system call numbers.
++const (
++	SYS_GETCWD            = 17
++	SYS_DUP               = 23
++	SYS_DUP3              = 24
++	SYS_FCNTL             = 25
++	SYS_IOCTL             = 29
++	SYS_FLOCK             = 32
++	SYS_MKNODAT           = 33
++	SYS_MKDIRAT           = 34
++	SYS_UNLINKAT          = 35
++	SYS_SYMLINKAT         = 36
++	SYS_LINKAT            = 37
++	SYS_RENAMEAT          = 38
++	SYS_STATFS            = 43
++	SYS_FTRUNCATE         = 46
++	SYS_FACCESSAT         = 48
++	SYS_CHDIR             = 49
++	SYS_FCHDIR            = 50
++	SYS_FCHMOD            = 52
++	SYS_FCHMODAT          = 53
++	SYS_FCHOWNAT          = 54
++	SYS_FCHOWN            = 55
++	SYS_OPENAT            = 56
++	SYS_CLOSE             = 57
++	SYS_PIPE2             = 59
++	SYS_GETDENTS64        = 61
++	SYS_LSEEK             = 62 // _llseek
++	SYS_READ              = 63
++	SYS_WRITE             = 64
++	SYS_READV             = 65
++	SYS_WRITEV            = 66
++	SYS_PREAD64           = 67
++	SYS_PWRITE64          = 68
++	SYS_SENDFILE          = 71
++	SYS_READLINKAT        = 78
++	SYS_FSTATAT           = 79
++	SYS_FSTAT             = 80
++	SYS_SYNC              = 81
++	SYS_FSYNC             = 82
++	SYS_FDATASYNC         = 83
++	SYS_EXIT              = 93
++	SYS_EXIT_GROUP        = 94
++	SYS_SCHED_GETAFFINITY = 123
++	SYS_SCHED_YIELD       = 124
++	SYS_KILL              = 129
++	SYS_TKILL             = 130
++	SYS_TGKILL            = 131
++	SYS_RT_SIGACTION      = 134
++	SYS_RT_SIGPROCMASK    = 135
++	SYS_SETGID            = 144
++	SYS_SETUID            = 146
++	SYS_SETPGID           = 154
++	SYS_GETPGID           = 155
++	SYS_SETSID            = 157
++	SYS_GETGROUPS         = 158
++	SYS_SETGROUPS         = 159
++	SYS_UNAME             = 160
++	SYS_GETRLIMIT         = 163
++	SYS_SETRLIMIT         = 164
++	SYS_UMASK             = 166
++	SYS_GETPID            = 172
++	SYS_GETPPID           = 173
++	SYS_GETUID            = 174
++	SYS_GETEUID           = 175
++	SYS_GETGID            = 176
++	SYS_GETEGID           = 177
++	SYS_GETTID            = 178
++	SYS_SOCKET            = 198
++	SYS_SOCKETPAIR        = 199
++	SYS_BIND              = 200
++	SYS_LISTEN            = 201
++	SYS_ACCEPT            = 202
++	SYS_CONNECT           = 203
++	SYS_GETSOCKNAME       = 204
++	SYS_GETPEERNAME       = 205
++	SYS_SENDTO            = 206
++	SYS_RECVFROM          = 207
++	SYS_SETSOCKOPT        = 208
++	SYS_GETSOCKOPT        = 209
++	SYS_SHUTDOWN          = 210
++	SYS_SENDMSG           = 211
++	SYS_RECVMSG           = 212
++	SYS_CLONE             = 220
++	SYS_EXECVE            = 221
++	SYS_ACCEPT4           = 242
++	SYS_WAIT4             = 260
++	SYS_PRLIMIT64         = 261
++	SYS_RENAMEAT2         = 276
++	SYS_GETRANDOM         = 278
++	SYS_STATX             = 291
++	SYS_CLOCK_GETTIME     = 403 // clock_gettime64
++	SYS_CLOCK_NANOSLEEP   = 407 // clock_nanosleep_time64
++	SYS_UTIMENSAT         = 412 // utimensat_time64
++	SYS_PPOLL             = 414 // ppoll_time64
++	SYS_PIDFD_OPEN        = 434
++	SYS_FACCESSAT2        = 439
++)
++
++// Linux's values for the flags and constants the calls take.
++const (
++	_AT_FDCWD            = -100
++	_AT_SYMLINK_NOFOLLOW = 0x100
++	_AT_REMOVEDIR        = 0x200
++	_AT_SYMLINK_FOLLOW   = 0x400
++	_AT_EMPTY_PATH       = 0x1000
++
++	_O_RDONLY    = 0x0
++	_O_WRONLY    = 0x1
++	_O_RDWR      = 0x2
++	_O_CREAT     = 0x40
++	_O_EXCL      = 0x80
++	_O_NOCTTY    = 0x100
++	_O_TRUNC     = 0x200
++	_O_APPEND    = 0x400
++	_O_NONBLOCK  = 0x800
++	_O_DSYNC     = 0x1000
++	_O_SYNC      = 0x101000
++	_O_DIRECTORY = 0x10000
++	_O_NOFOLLOW  = 0x20000
++	_O_CLOEXEC   = 0x80000
++	_O_LARGEFILE = 0x8000 // a 32-bit kernel: files over 2 GiB
++
++	_F_DUPFD         = 0
++	_F_GETFD         = 1
++	_F_SETFD         = 2
++	_F_GETFL         = 3
++	_F_SETFL         = 4
++	_F_DUPFD_CLOEXEC = 1030
++	_FD_CLOEXEC      = 1
++
++	_SIG_SETMASK = 2
++
++	_WNOHANG = 1
++)
++
++// Syscall makes a system call of the guest's kernel (SYS_*): the result, or the errno.
++//
++//go:uintptrkeepalive
++//go:nosplit
++func Syscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
++	return result(linuxSyscall(trap, a1, a2, a3, 0, 0, 0))
++}
++
++//go:uintptrkeepalive
++//go:nosplit
++func Syscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) {
++	return result(linuxSyscall(trap, a1, a2, a3, a4, a5, a6))
++}
++
++// RawSyscall is Syscall: the program has a single thread, so nothing differs.
++//
++//go:uintptrkeepalive
++//go:nosplit
++func RawSyscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
++	return result(linuxSyscall(trap, a1, a2, a3, 0, 0, 0))
++}
++
++//go:uintptrkeepalive
++//go:nosplit
++func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) {
++	return result(linuxSyscall(trap, a1, a2, a3, a4, a5, a6))
++}
++
++//go:nosplit
++func result(r int32) (uintptr, uintptr, Errno) {
++	if r < 0 && r > -4096 {
++		return ^uintptr(0), 0, Errno(-r)
++	}
++	return uintptr(uint32(r)), 0, 0
++}
++
++// sys0 ... sys6 return the result as an int, or the error.
++//
++//go:uintptrkeepalive
++//go:nosplit
++func sys6(nr, a0, a1, a2, a3, a4, a5 uintptr) (int, error) {
++	r := linuxSyscall(nr, a0, a1, a2, a3, a4, a5)
++	if r < 0 && r > -4096 {
++		return -1, errnoErr(Errno(-r))
++	}
++	return int(uint32(r)), nil
++}
++
++//go:uintptrkeepalive
++//go:nosplit
++func sys3(nr, a0, a1, a2 uintptr) (int, error) {
++	return sys6(nr, a0, a1, a2, 0, 0, 0)
++}
++
++// sysRetry is sys6 again for as long as it fails with EINTR.
++//
++//go:uintptrkeepalive
++//go:nosplit
++func sysRetry(nr, a0, a1, a2, a3, a4, a5 uintptr) (int, error) {
++	for {
++		r := linuxSyscall(nr, a0, a1, a2, a3, a4, a5)
++		if r == -int32(EINTR) {
++			continue
++		}
++		if r < 0 && r > -4096 {
++			return -1, errnoErr(Errno(-r))
++		}
++		return int(uint32(r)), nil
++	}
++}
++
++// fdarg is a descriptor as the kernel takes it (AT_FDCWD = -100 sign-extends to 32 bits).
++//
++//go:nosplit
++func fdarg(fd int) uintptr {
++	return uintptr(uint32(int32(fd)))
++}
++
++// cstring is path as a NUL-terminated string.
++func cstring(path string) (*byte, error) {
++	return BytePtrFromString(path)
++}
++
++// The descriptors this program reads from without blocking it, as the WASI port did: stdin,
++// stdout and stderr are shared with the programs that started this one, so their O_NONBLOCK is
++// not changed (a shell would see it). SetNonblock(0..2) only marks them here; Read then waits
++// for them with the poller (EAGAIN) instead of blocking the whole program.
++var virtualNonblock [3]bool
++
++const (
++	_POLLIN  = 0x1
++	_POLLOUT = 0x4
++)
++
++// ready says whether a read (_POLLIN) or a write (_POLLOUT) on fd would not block: ppoll with no
++// timeout.
++func ready(fd int, events int16) bool {
++	type pollfd struct {
++		fd      int32
++		events  int16
++		revents int16
++	}
++	var ts [2]int64 // a zero timeout
++	p := pollfd{fd: int32(fd), events: events}
++	r := linuxSyscall(SYS_PPOLL, uintptr(unsafe.Pointer(&p)), 1, uintptr(unsafe.Pointer(&ts)), 0, 8, 0)
++	return r != 0 // ready, or an error that the read or write will report
++}
++
++func readable(fd int) bool { return ready(fd, _POLLIN) }
++
++// waitBlocking is where a read or a write that would block, on a descriptor in blocking mode,
++// waits for it: polling, with sleeps, so that the program's other goroutines go on meanwhile.
++// They all share one thread, which the system call would stop; on Linux it stops only its own
++// (a file from NewFile, or after File.Fd, a terminal's pty, ...). On a non-blocking descriptor
++// the call goes ahead, and its caller gets EAGAIN as it expects.
++func waitBlocking(fd int, events int16) {
++	if ready(fd, events) {
++		return
++	}
++	if fl, err := sys3(SYS_FCNTL, fdarg(fd), _F_GETFL, 0); err != nil || fl&_O_NONBLOCK != 0 {
++		return
++	}
++	delay := int64(20e3)
++	for !ready(fd, events) {
++		collaboSleep(delay)
++		if delay < 5e6 {
++			delay *= 2
++		}
++	}
++}
+diff --git a/src/syscall/net_fake.go b/src/syscall/net_fake.go
+index 549f2bec..2f8469d7 100644
+--- a/src/syscall/net_fake.go
++++ b/src/syscall/net_fake.go
+@@ -8,45 +8,6 @@
+ 
+ package syscall
+ 
+-const (
+-	AF_UNSPEC = iota
+-	AF_UNIX
+-	AF_INET
+-	AF_INET6
+-)
+-
+-const (
+-	SOCK_STREAM = 1 + iota
+-	SOCK_DGRAM
+-	SOCK_RAW
+-	SOCK_SEQPACKET
+-)
+-
+-const (
+-	IPPROTO_IP   = 0
+-	IPPROTO_IPV4 = 4
+-	IPPROTO_IPV6 = 0x29
+-	IPPROTO_TCP  = 6
+-	IPPROTO_UDP  = 0x11
+-)
+-
+-const (
+-	SOMAXCONN = 0x80
+-)
+-
+-const (
+-	_ = iota
+-	IPV6_V6ONLY
+-	SO_ERROR
+-)
+-
+-// Misc constants expected by package net but not supported.
+-const (
+-	_ = iota
+-	F_DUPFD_CLOEXEC
+-	SYS_FCNTL = 500 // unsupported
+-)
+-
+ type Sockaddr any
+ 
+ type SockaddrInet4 struct {
+diff --git a/src/syscall/net_fake_js.go b/src/syscall/net_fake_js.go
+new file mode 100644
+index 00000000..0aa8cf2f
+--- /dev/null
++++ b/src/syscall/net_fake_js.go
+@@ -0,0 +1,48 @@
++// Copyright 2018 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++// The fake network's constants (net_fake.go) on js; wasip1 has Linux's (net_wasip1.go).
++
++//go:build js
++
++package syscall
++
++const (
++	AF_UNSPEC = iota
++	AF_UNIX
++	AF_INET
++	AF_INET6
++)
++
++const (
++	SOCK_STREAM = 1 + iota
++	SOCK_DGRAM
++	SOCK_RAW
++	SOCK_SEQPACKET
++)
++
++const (
++	IPPROTO_IP   = 0
++	IPPROTO_IPV4 = 4
++	IPPROTO_IPV6 = 0x29
++	IPPROTO_TCP  = 6
++	IPPROTO_UDP  = 0x11
++)
++
++const (
++	SOMAXCONN = 0x80
++)
++
++const (
++	_ = iota
++	IPV6_V6ONLY
++	SO_ERROR
++)
++
++// Misc constants expected by package net but not supported.
++const (
++	_ = iota
++	F_DUPFD_CLOEXEC
++	SYS_FCNTL = 500 // unsupported
++)
+diff --git a/src/syscall/net_wasip1.go b/src/syscall/net_wasip1.go
+index fefd939a..1b6904ec 100644
+--- a/src/syscall/net_wasip1.go
++++ b/src/syscall/net_wasip1.go
+@@ -6,69 +6,354 @@
+ 
+ package syscall
+ 
++import (
++	"runtime"
++	"unsafe"
++)
++
++// collaboCore: sockets are the guest's (Linux's): TCP, UDP and Unix sockets, with Linux's
++// families, types, levels and options. Addresses go to the kernel as struct sockaddr bytes.
++
++const (
++	AF_UNSPEC = 0x0
++	AF_UNIX   = 0x1
++	AF_INET   = 0x2
++	AF_INET6  = 0xa
++)
++
++const (
++	SOCK_STREAM    = 0x1
++	SOCK_DGRAM     = 0x2
++	SOCK_RAW       = 0x3
++	SOCK_SEQPACKET = 0x5
++
++	SOCK_NONBLOCK = 0x800
++	SOCK_CLOEXEC  = 0x80000
++)
++
++const (
++	IPPROTO_IP   = 0
++	IPPROTO_IPV4 = 4
++	IPPROTO_IPV6 = 0x29
++	IPPROTO_TCP  = 6
++	IPPROTO_UDP  = 0x11
++)
++
++const (
++	SOMAXCONN = 0x1000
++)
++
++// Option levels and names.
++const (
++	SOL_SOCKET = 0x1
++
++	SO_DEBUG     = 0x1
++	SO_REUSEADDR = 0x2
++	SO_TYPE      = 0x3
++	SO_ERROR     = 0x4
++	SO_DONTROUTE = 0x5
++	SO_BROADCAST = 0x6
++	SO_SNDBUF    = 0x7
++	SO_RCVBUF    = 0x8
++	SO_KEEPALIVE = 0x9
++	SO_LINGER    = 0xd
++	SO_REUSEPORT = 0xf
++
++	TCP_NODELAY   = 0x1
++	TCP_KEEPIDLE  = 0x4
++	TCP_KEEPINTVL = 0x5
++	TCP_KEEPCNT   = 0x6
++
++	IP_TOS            = 0x1
++	IP_TTL            = 0x2
++	IP_MULTICAST_IF   = 0x20
++	IP_MULTICAST_TTL  = 0x21
++	IP_MULTICAST_LOOP = 0x22
++
++	IPV6_V6ONLY         = 0x1a
++	IPV6_UNICAST_HOPS   = 0x10
++	IPV6_MULTICAST_IF   = 0x11
++	IPV6_MULTICAST_HOPS = 0x12
++	IPV6_MULTICAST_LOOP = 0x13
++)
++
++const (
++	F_DUPFD_CLOEXEC = _F_DUPFD_CLOEXEC
++)
++
+ const (
+-	SHUT_RD   = 0x1
+-	SHUT_WR   = 0x2
+-	SHUT_RDWR = SHUT_RD | SHUT_WR
++	SHUT_RD   = 0x0
++	SHUT_WR   = 0x1
++	SHUT_RDWR = 0x2
+ )
+ 
+-type sdflags = uint32
++const (
++	MSG_OOB      = 0x1
++	MSG_PEEK     = 0x2
++	MSG_DONTWAIT = 0x40
++	MSG_TRUNC    = 0x20
++	MSG_WAITALL  = 0x100
++	MSG_NOSIGNAL = 0x4000
++)
+ 
+-//go:wasmimport wasi_snapshot_preview1 sock_accept
+-//go:noescape
+-func sock_accept(fd int32, flags fdflags, newfd *int32) Errno
++// Socket opens a socket, closed on exec (Go's net makes it non-blocking).
++func Socket(domain, sotype, proto int) (fd int, err error) {
++	return sys3(SYS_SOCKET, uintptr(domain), uintptr(sotype|SOCK_CLOEXEC), uintptr(proto))
++}
+ 
+-//go:wasmimport wasi_snapshot_preview1 sock_shutdown
+-//go:noescape
+-func sock_shutdown(fd int32, flags sdflags) Errno
++// rawSockaddr is large enough for any struct sockaddr this file reads or writes.
++type rawSockaddr [112]byte
+ 
+-func Socket(proto, sotype, unused int) (fd int, err error) {
+-	return 0, ENOSYS
++func sockaddrBytes(sa Sockaddr, raw *rawSockaddr) (int32, error) {
++	switch sa := sa.(type) {
++	case *SockaddrInet4:
++		if sa.Port < 0 || sa.Port > 0xFFFF {
++			return 0, EINVAL
++		}
++		*raw = rawSockaddr{}
++		raw[0], raw[1] = AF_INET, 0
++		raw[2], raw[3] = byte(sa.Port>>8), byte(sa.Port)
++		copy(raw[4:8], sa.Addr[:])
++		return 16, nil
++	case *SockaddrInet6:
++		if sa.Port < 0 || sa.Port > 0xFFFF {
++			return 0, EINVAL
++		}
++		*raw = rawSockaddr{}
++		raw[0], raw[1] = AF_INET6, 0
++		raw[2], raw[3] = byte(sa.Port>>8), byte(sa.Port)
++		copy(raw[8:24], sa.Addr[:])
++		raw[24], raw[25], raw[26], raw[27] = byte(sa.ZoneId), byte(sa.ZoneId>>8), byte(sa.ZoneId>>16), byte(sa.ZoneId>>24)
++		return 28, nil
++	case *SockaddrUnix:
++		name := sa.Name
++		if len(name) >= 108 {
++			return 0, EINVAL
++		}
++		*raw = rawSockaddr{}
++		raw[0], raw[1] = AF_UNIX, 0
++		copy(raw[2:], name)
++		n := int32(2 + len(name))
++		if len(name) > 0 && name[0] == '@' {
++			// an abstract socket: a leading NUL, and no NUL at the end
++			raw[2] = 0
++		} else if len(name) > 0 {
++			n++
++		}
++		return n, nil
++	}
++	return 0, EAFNOSUPPORT
++}
++
++func parseSockaddr(raw *rawSockaddr, n int32) (Sockaddr, error) {
++	if n < 2 {
++		return nil, EAFNOSUPPORT
++	}
++	family := int(raw[0]) | int(raw[1])<<8
++	switch family {
++	case AF_INET:
++		sa := &SockaddrInet4{Port: int(raw[2])<<8 | int(raw[3])}
++		copy(sa.Addr[:], raw[4:8])
++		return sa, nil
++	case AF_INET6:
++		sa := &SockaddrInet6{Port: int(raw[2])<<8 | int(raw[3])}
++		copy(sa.Addr[:], raw[8:24])
++		sa.ZoneId = uint32(raw[24]) | uint32(raw[25])<<8 | uint32(raw[26])<<16 | uint32(raw[27])<<24
++		return sa, nil
++	case AF_UNIX:
++		if n > int32(len(raw)) {
++			n = int32(len(raw))
++		}
++		path := raw[2:n]
++		if len(path) > 0 && path[0] == 0 {
++			// abstract
++			b := append([]byte{'@'}, path[1:]...)
++			return &SockaddrUnix{Name: string(b)}, nil
++		}
++		for i, c := range path {
++			if c == 0 {
++				path = path[:i]
++				break
++			}
++		}
++		return &SockaddrUnix{Name: string(path)}, nil
++	}
++	return nil, EAFNOSUPPORT
+ }
+ 
+ func Bind(fd int, sa Sockaddr) error {
+-	return ENOSYS
++	var raw rawSockaddr
++	n, err := sockaddrBytes(sa, &raw)
++	if err != nil {
++		return err
++	}
++	_, err = sys3(SYS_BIND, fdarg(fd), uintptr(unsafe.Pointer(&raw)), uintptr(n))
++	return err
+ }
+ 
+-func StopIO(fd int) error {
+-	return ENOSYS
++func Connect(fd int, sa Sockaddr) error {
++	var raw rawSockaddr
++	n, err := sockaddrBytes(sa, &raw)
++	if err != nil {
++		return err
++	}
++	_, err = sys3(SYS_CONNECT, fdarg(fd), uintptr(unsafe.Pointer(&raw)), uintptr(n))
++	return err
+ }
+ 
+ func Listen(fd int, backlog int) error {
+-	return ENOSYS
++	_, err := sys3(SYS_LISTEN, fdarg(fd), uintptr(backlog), 0)
++	return err
+ }
+ 
++// Accept accepts a connection, closed on exec, with the peer's address.
+ func Accept(fd int) (int, Sockaddr, error) {
+-	var newfd int32
+-	errno := sock_accept(int32(fd), 0, &newfd)
+-	return int(newfd), nil, errnoErr(errno)
++	return Accept4(fd, 0)
+ }
+ 
+-func Connect(fd int, sa Sockaddr) error {
+-	return ENOSYS
++// Accept4 takes SOCK_NONBLOCK and SOCK_CLOEXEC; the descriptor is closed on exec either way.
++func Accept4(fd int, flags int) (int, Sockaddr, error) {
++	var raw rawSockaddr
++	n := int32(len(raw))
++	nfd, err := sys6(SYS_ACCEPT4, fdarg(fd), uintptr(unsafe.Pointer(&raw)), uintptr(unsafe.Pointer(&n)), uintptr(flags|SOCK_CLOEXEC), 0, 0)
++	if err != nil {
++		return -1, nil, err
++	}
++	sa, _ := parseSockaddr(&raw, n)
++	return nfd, sa, nil
+ }
+ 
+ func Recvfrom(fd int, p []byte, flags int) (n int, from Sockaddr, err error) {
+-	return 0, nil, ENOSYS
++	var raw rawSockaddr
++	alen := int32(len(raw))
++	n, err = sys6(SYS_RECVFROM, fdarg(fd), uintptr(unsafe.Pointer(unsafe.SliceData(p))), uintptr(len(p)), uintptr(flags), uintptr(unsafe.Pointer(&raw)), uintptr(unsafe.Pointer(&alen)))
++	runtime.KeepAlive(p)
++	if err != nil {
++		return 0, nil, err
++	}
++	if alen > 0 {
++		from, _ = parseSockaddr(&raw, alen)
++	}
++	return n, from, nil
+ }
+ 
+ func Sendto(fd int, p []byte, flags int, to Sockaddr) error {
+-	return ENOSYS
++	var raw rawSockaddr
++	var alen int32
++	ptr := uintptr(0)
++	if to != nil {
++		var err error
++		if alen, err = sockaddrBytes(to, &raw); err != nil {
++			return err
++		}
++		ptr = uintptr(unsafe.Pointer(&raw))
++	}
++	_, err := sys6(SYS_SENDTO, fdarg(fd), uintptr(unsafe.Pointer(unsafe.SliceData(p))), uintptr(len(p)), uintptr(flags|MSG_NOSIGNAL), ptr, uintptr(alen))
++	runtime.KeepAlive(p)
++	return err
++}
++
++// msghdr and iov are Linux's (32-bit).
++type msghdr struct {
++	name       uint32
++	namelen    uint32
++	iov        uint32
++	iovlen     uint32
++	control    uint32
++	controllen uint32
++	flags      int32
+ }
+ 
+ func Recvmsg(fd int, p, oob []byte, flags int) (n, oobn, recvflags int, from Sockaddr, err error) {
+-	return 0, 0, 0, nil, ENOSYS
++	var raw rawSockaddr
++	var iov iovec
++	iov.buf = uintptr32(uintptr(unsafe.Pointer(unsafe.SliceData(p))))
++	iov.bufLen = size(len(p))
++	msg := msghdr{
++		name:       uint32(uintptr(unsafe.Pointer(&raw))),
++		namelen:    uint32(len(raw)),
++		iov:        uint32(uintptr(unsafe.Pointer(&iov))),
++		iovlen:     1,
++		control:    uint32(uintptr(unsafe.Pointer(unsafe.SliceData(oob)))),
++		controllen: uint32(len(oob)),
++	}
++	n, err = sys3(SYS_RECVMSG, fdarg(fd), uintptr(unsafe.Pointer(&msg)), uintptr(flags))
++	runtime.KeepAlive(p)
++	runtime.KeepAlive(oob)
++	if err != nil {
++		return 0, 0, 0, nil, err
++	}
++	if msg.namelen > 0 {
++		from, _ = parseSockaddr(&raw, int32(msg.namelen))
++	}
++	return n, int(msg.controllen), int(msg.flags), from, nil
+ }
+ 
+ func SendmsgN(fd int, p, oob []byte, to Sockaddr, flags int) (n int, err error) {
+-	return 0, ENOSYS
++	var raw rawSockaddr
++	var iov iovec
++	iov.buf = uintptr32(uintptr(unsafe.Pointer(unsafe.SliceData(p))))
++	iov.bufLen = size(len(p))
++	msg := msghdr{
++		iov:        uint32(uintptr(unsafe.Pointer(&iov))),
++		iovlen:     1,
++		control:    uint32(uintptr(unsafe.Pointer(unsafe.SliceData(oob)))),
++		controllen: uint32(len(oob)),
++	}
++	if to != nil {
++		alen, err := sockaddrBytes(to, &raw)
++		if err != nil {
++			return 0, err
++		}
++		msg.name = uint32(uintptr(unsafe.Pointer(&raw)))
++		msg.namelen = uint32(alen)
++	}
++	n, err = sys3(SYS_SENDMSG, fdarg(fd), uintptr(unsafe.Pointer(&msg)), uintptr(flags|MSG_NOSIGNAL))
++	runtime.KeepAlive(p)
++	runtime.KeepAlive(oob)
++	return n, err
+ }
+ 
+ func GetsockoptInt(fd, level, opt int) (value int, err error) {
+-	return 0, ENOSYS
++	var v int32
++	l := int32(4)
++	_, err = sys6(SYS_GETSOCKOPT, fdarg(fd), uintptr(level), uintptr(opt), uintptr(unsafe.Pointer(&v)), uintptr(unsafe.Pointer(&l)), 0)
++	return int(v), err
+ }
+ 
+ func SetsockoptInt(fd, level, opt int, value int) error {
++	v := int32(value)
++	_, err := sys6(SYS_SETSOCKOPT, fdarg(fd), uintptr(level), uintptr(opt), uintptr(unsafe.Pointer(&v)), 4, 0)
++	return err
++}
++
++// Linger is Linux's struct linger.
++type Linger struct {
++	Onoff  int32
++	Linger int32
++}
++
++func SetsockoptLinger(fd, level, opt int, l *Linger) error {
++	_, err := sys6(SYS_SETSOCKOPT, fdarg(fd), uintptr(level), uintptr(opt), uintptr(unsafe.Pointer(l)), unsafe.Sizeof(*l), 0)
++	return err
++}
++
++func getname(fd int, nr uintptr) (Sockaddr, error) {
++	var raw rawSockaddr
++	n := int32(len(raw))
++	if _, err := sys3(nr, fdarg(fd), uintptr(unsafe.Pointer(&raw)), uintptr(unsafe.Pointer(&n))); err != nil {
++		return nil, err
++	}
++	return parseSockaddr(&raw, n)
++}
++
++// Getsockname returns the local address of a socket.
++func Getsockname(fd int) (Sockaddr, error) { return getname(fd, SYS_GETSOCKNAME) }
++
++// Getpeername returns the address of the peer of a socket.
++func Getpeername(fd int) (Sockaddr, error) { return getname(fd, SYS_GETPEERNAME) }
++
++func StopIO(fd int) error {
+ 	return ENOSYS
+ }
+ 
+@@ -81,6 +366,6 @@ func SetWriteDeadline(fd int, t int64) error {
+ }
+ 
+ func Shutdown(fd int, how int) error {
+-	errno := sock_shutdown(int32(fd), sdflags(how))
+-	return errnoErr(errno)
++	_, err := sys3(SYS_SHUTDOWN, fdarg(fd), uintptr(how), 0)
++	return err
+ }
+diff --git a/src/syscall/os_wasip1.go b/src/syscall/os_wasip1.go
+index 01b46f7f..90609d9c 100644
+--- a/src/syscall/os_wasip1.go
++++ b/src/syscall/os_wasip1.go
+@@ -4,5 +4,9 @@
+ 
+ package syscall
+ 
+-//go:wasmimport wasi_snapshot_preview1 proc_exit
+-func ProcExit(code int32)
++// ProcExit ends the program (Linux's exit_group).
++func ProcExit(code int32) {
++	for {
++		linuxSyscall(SYS_EXIT_GROUP, uintptr(code), 0, 0, 0, 0, 0)
++	}
++}
+diff --git a/src/syscall/rlimit.go b/src/syscall/rlimit.go
+index 3812303f..9f2b9a95 100644
+--- a/src/syscall/rlimit.go
++++ b/src/syscall/rlimit.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package syscall
+ 
+diff --git a/src/syscall/rlimit_stub.go b/src/syscall/rlimit_stub.go
+index 7daa935d..3f5e4994 100644
+--- a/src/syscall/rlimit_stub.go
++++ b/src/syscall/rlimit_stub.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix && !darwin
++//go:build (unix && !darwin) || wasip1
+ 
+ package syscall
+ 
+diff --git a/src/syscall/syscall_wasip1.go b/src/syscall/syscall_wasip1.go
+index 9b5f502e..387cb87c 100644
+--- a/src/syscall/syscall_wasip1.go
++++ b/src/syscall/syscall_wasip1.go
+@@ -100,38 +100,46 @@ func (e Errno) Timeout() bool {
+ // It implements the [os.Signal] interface.
+ type Signal uint8
+ 
++// Linux's signal numbers (collaboCore: the guest's; WASI's own list has no SIGSTKFLT, so from
++// SIGCHLD on its numbers are Linux's less one).
+ const (
+-	SIGNONE Signal = iota
+-	SIGHUP
+-	SIGINT
+-	SIGQUIT
+-	SIGILL
+-	SIGTRAP
+-	SIGABRT
+-	SIGBUS
+-	SIGFPE
+-	SIGKILL
+-	SIGUSR1
+-	SIGSEGV
+-	SIGUSR2
+-	SIGPIPE
+-	SIGALRM
+-	SIGTERM
+-	SIGCHLD
+-	SIGCONT
+-	SIGSTOP
+-	SIGTSTP
+-	SIGTTIN
+-	SIGTTOU
+-	SIGURG
+-	SIGXCPU
+-	SIGXFSZ
+-	SIGVTARLM
+-	SIGPROF
+-	SIGWINCH
+-	SIGPOLL
+-	SIGPWR
+-	SIGSYS
++	SIGNONE   Signal = 0
++	SIGHUP    Signal = 1
++	SIGINT    Signal = 2
++	SIGQUIT   Signal = 3
++	SIGILL    Signal = 4
++	SIGTRAP   Signal = 5
++	SIGABRT   Signal = 6
++	SIGBUS    Signal = 7
++	SIGFPE    Signal = 8
++	SIGKILL   Signal = 9
++	SIGUSR1   Signal = 10
++	SIGSEGV   Signal = 11
++	SIGUSR2   Signal = 12
++	SIGPIPE   Signal = 13
++	SIGALRM   Signal = 14
++	SIGTERM   Signal = 15
++	SIGSTKFLT Signal = 16
++	SIGCHLD   Signal = 17
++	SIGCONT   Signal = 18
++	SIGSTOP   Signal = 19
++	SIGTSTP   Signal = 20
++	SIGTTIN   Signal = 21
++	SIGTTOU   Signal = 22
++	SIGURG    Signal = 23
++	SIGXCPU   Signal = 24
++	SIGXFSZ   Signal = 25
++	SIGVTALRM Signal = 26
++	SIGPROF   Signal = 27
++	SIGWINCH  Signal = 28
++	SIGPOLL   Signal = 29
++	SIGPWR    Signal = 30
++	SIGSYS    Signal = 31
++
++	SIGVTARLM = SIGVTALRM // WASI's name
++	SIGIO     = SIGPOLL
++	SIGIOT    = SIGABRT
++	SIGCLD    = SIGCHLD
+ )
+ 
+ func (s Signal) Signal() {}
+@@ -170,6 +178,8 @@ func (s Signal) String() string {
+ 		return "alarm clock"
+ 	case SIGTERM:
+ 		return "terminated"
++	case SIGSTKFLT:
++		return "stack fault"
+ 	case SIGCHLD:
+ 		return "child exited"
+ 	case SIGCONT:
+@@ -188,7 +198,7 @@ func (s Signal) String() string {
+ 		return "CPU time limit exceeded"
+ 	case SIGXFSZ:
+ 		return "file size limit exceeded"
+-	case SIGVTARLM:
++	case SIGVTALRM:
+ 		return "virtual timer expired"
+ 	case SIGPROF:
+ 		return "profiling timer expired"
+@@ -225,33 +235,30 @@ const (
+ 	O_DIRECTORY = 020000
+ 	O_NOFOLLOW  = 0400
+ 
+-	O_CLOEXEC = 0
++	O_CLOEXEC = 0x2000000 // always: Open closes every descriptor on exec
+ )
+ 
++// Linux's fcntl commands (32-bit: the lock ones are the 64-bit offset ones).
+ const (
+-	F_DUPFD   = 0
+-	F_GETFD   = 1
+-	F_SETFD   = 2
+-	F_GETFL   = 3
+-	F_SETFL   = 4
+-	F_GETOWN  = 5
+-	F_SETOWN  = 6
+-	F_GETLK   = 7
+-	F_SETLK   = 8
+-	F_SETLKW  = 9
+-	F_RGETLK  = 10
+-	F_RSETLK  = 11
+-	F_CNVT    = 12
+-	F_RSETLKW = 13
+-
+-	F_RDLCK   = 1
+-	F_WRLCK   = 2
+-	F_UNLCK   = 3
+-	F_UNLKSYS = 4
++	F_DUPFD    = 0
++	F_GETFD    = 1
++	F_SETFD    = 2
++	F_GETFL    = 3
++	F_SETFL    = 4
++	F_GETLK    = 12
++	F_SETLK    = 13
++	F_SETLKW   = 14
++	F_SETOWN   = 8
++	F_GETOWN   = 9
++	FD_CLOEXEC = 1
++
++	F_RDLCK = 0
++	F_WRLCK = 1
++	F_UNLCK = 2
+ )
+ 
+ const (
+-	S_IFMT        = 0000370000
++	S_IFMT        = 0000170000
+ 	S_IFSHM_SYSV  = 0000300000
+ 	S_IFSEMA      = 0000270000
+ 	S_IFCOND      = 0000260000
+@@ -295,31 +302,53 @@ const (
+ 	S_IXOTH = 01
+ )
+ 
++// WaitStatus is Linux's wait status (wait4).
+ type WaitStatus uint32
+ 
+-func (w WaitStatus) Exited() bool       { return false }
+-func (w WaitStatus) ExitStatus() int    { return 0 }
+-func (w WaitStatus) Signaled() bool     { return false }
+-func (w WaitStatus) Signal() Signal     { return 0 }
+-func (w WaitStatus) CoreDump() bool     { return false }
+-func (w WaitStatus) Stopped() bool      { return false }
+-func (w WaitStatus) Continued() bool    { return false }
+-func (w WaitStatus) StopSignal() Signal { return 0 }
+-func (w WaitStatus) TrapCause() int     { return 0 }
+-
+-// Rusage is a placeholder to allow compilation of the [os/exec] package
+-// because we need Go programs to be portable across platforms. WASI does
+-// not have a mechanism to spawn processes so there is no reason for an
+-// application to take a dependency on this type.
++const (
++	mask    = 0x7F
++	core    = 0x80
++	exited  = 0x00
++	stopped = 0x7F
++	shift   = 8
++)
++
++func (w WaitStatus) Exited() bool    { return w&mask == exited }
++func (w WaitStatus) Signaled() bool  { return w&mask != stopped && w&mask != exited }
++func (w WaitStatus) Stopped() bool   { return w&0xFF == stopped }
++func (w WaitStatus) Continued() bool { return w == 0xFFFF }
++func (w WaitStatus) CoreDump() bool  { return w.Signaled() && w&core != 0 }
++
++func (w WaitStatus) ExitStatus() int {
++	if !w.Exited() {
++		return -1
++	}
++	return int(w>>shift) & 0xFF
++}
++
++func (w WaitStatus) Signal() Signal {
++	if !w.Signaled() {
++		return 0
++	}
++	return Signal(w & mask)
++}
++
++func (w WaitStatus) StopSignal() Signal {
++	if !w.Stopped() {
++		return 0
++	}
++	return Signal(w>>shift) & 0xFF
++}
++
++func (w WaitStatus) TrapCause() int { return -1 }
++
++// Rusage is what wait4 says of a child: its user and system time.
+ type Rusage struct {
+ 	Utime Timeval
+ 	Stime Timeval
+ }
+ 
+-// ProcAttr is a placeholder to allow compilation of the [os/exec] package
+-// because we need Go programs to be portable across platforms. WASI does
+-// not have a mechanism to spawn processes so there is no reason for an
+-// application to take a dependency on this type.
++// ProcAttr holds attributes that will be applied to a new process started by StartProcess.
+ type ProcAttr struct {
+ 	Dir   string
+ 	Env   []string
+@@ -327,58 +356,89 @@ type ProcAttr struct {
+ 	Sys   *SysProcAttr
+ }
+ 
+-type SysProcAttr struct {
+-}
+-
+-func Syscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
+-	return 0, 0, ENOSYS
++// SysProcAttr is what Linux's has of the new process's session, process group and terminal.
++// Credential holds user and group identities to be assumed
++// by a child process started by [StartProcess].
++type Credential struct {
++	Uid         uint32   // User ID.
++	Gid         uint32   // Group ID.
++	Groups      []uint32 // Supplementary group IDs.
++	NoSetGroups bool     // If true, don't set supplementary groups
+ }
+ 
+-func Syscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) {
+-	return 0, 0, ENOSYS
+-}
+-
+-func RawSyscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
+-	return 0, 0, ENOSYS
+-}
+-
+-func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) {
+-	return 0, 0, ENOSYS
++type SysProcAttr struct {
++	Chroot     string      // chroot
++	Credential *Credential // the child's user and groups (setgroups, setgid, setuid)
++	Setsid     bool        // a new session
++	Setpgid    bool        // the process group Pgid (0: the child's own)
++	Setctty    bool        // Ctty as the controlling terminal (needs Setsid)
++	Noctty     bool        // detach fd 0 from the controlling terminal
++	Ctty       int         // the controlling terminal: a descriptor in the child
++	Foreground bool        // the child's process group in the foreground of Ctty (Pgid)
++	Pgid       int
+ }
+ 
+ func Sysctl(key string) (string, error) {
+ 	if key == "kern.hostname" {
+-		return "wasip1", nil
++		// struct utsname: sysname, nodename, release, version, machine, domainname
++		var uts [6 * 65]byte
++		if _, err := sys3(SYS_UNAME, uintptr(unsafe.Pointer(&uts[0])), 0, 0); err != nil {
++			return "", err
++		}
++		node := uts[65 : 2*65]
++		for i, c := range node {
++			if c == 0 {
++				node = node[:i]
++				break
++			}
++		}
++		return string(node), nil
+ 	}
+ 	return "", ENOSYS
+ }
+ 
+-func Getuid() int {
+-	return 1
++func id(nr uintptr) int {
++	r, _ := sys3(nr, 0, 0, 0)
++	return r
+ }
+ 
+-func Getgid() int {
+-	return 1
+-}
++func Getuid() int  { return id(SYS_GETUID) }
++func Getgid() int  { return id(SYS_GETGID) }
++func Geteuid() int { return id(SYS_GETEUID) }
++func Getegid() int { return id(SYS_GETEGID) }
++func Getpid() int  { return id(SYS_GETPID) }
++func Getppid() int { return id(SYS_GETPPID) }
+ 
+-func Geteuid() int {
+-	return 1
++func Getgroups() ([]int, error) {
++	var gids [256]uint32
++	n, err := sys3(SYS_GETGROUPS, uintptr(len(gids)), uintptr(unsafe.Pointer(&gids[0])), 0)
++	if err != nil {
++		return nil, err
++	}
++	groups := make([]int, n)
++	for i := range groups {
++		groups[i] = int(gids[i])
++	}
++	return groups, nil
+ }
+ 
+-func Getegid() int {
+-	return 1
++// Getpgrp returns the process group of the calling process.
++func Getpgrp() (pid int) {
++	pid, _ = Getpgid(0)
++	return
+ }
+ 
+-func Getgroups() ([]int, error) {
+-	return []int{1}, nil
++func Getpgid(pid int) (int, error) {
++	return sys3(SYS_GETPGID, uintptr(pid), 0, 0)
+ }
+ 
+-func Getpid() int {
+-	return 3
++func Setpgid(pid, pgid int) error {
++	_, err := sys3(SYS_SETPGID, uintptr(pid), uintptr(pgid), 0)
++	return err
+ }
+ 
+-func Getppid() int {
+-	return 2
++func Setsid() (int, error) {
++	return sys3(SYS_SETSID, 0, 0, 0)
+ }
+ 
+ func Gettimeofday(tv *Timeval) error {
+@@ -391,31 +451,17 @@ func Gettimeofday(tv *Timeval) error {
+ }
+ 
+ func Kill(pid int, signum Signal) error {
+-	// WASI does not have the notion of processes nor signal handlers.
+-	//
+-	// Any signal that the application raises to the process itself will
+-	// be interpreted as being cause for termination.
+-	if pid > 0 && pid != Getpid() {
+-		return ESRCH
+-	}
+-	ProcExit(128 + int32(signum))
+-	return nil
++	_, err := sys3(SYS_KILL, uintptr(uint32(int32(pid))), uintptr(signum), 0)
++	return err
+ }
+ 
+ func Sendfile(outfd int, infd int, offset *int64, count int) (written int, err error) {
+-	return 0, ENOSYS
+-}
+-
+-func StartProcess(argv0 string, argv []string, attr *ProcAttr) (pid int, handle uintptr, err error) {
+-	return 0, 0, ENOSYS
+-}
+-
+-func Wait4(pid int, wstatus *WaitStatus, options int, rusage *Rusage) (wpid int, err error) {
+-	return 0, ENOSYS
++	return sysRetry(SYS_SENDFILE, fdarg(outfd), fdarg(infd), uintptr(unsafe.Pointer(offset)), uintptr(count), 0, 0)
+ }
+ 
+ func Umask(mask int) int {
+-	return 0
++	r, _ := sys3(SYS_UMASK, uintptr(mask), 0, 0)
++	return r
+ }
+ 
+ type Timespec struct {
+@@ -463,22 +509,36 @@ const (
+ 	clockThreadCPUTimeID
+ )
+ 
+-//go:wasmimport wasi_snapshot_preview1 clock_time_get
+-//go:noescape
+-func clock_time_get(id clockid, precision timestamp, time *timestamp) Errno
++func clock_time_get(id clockid, precision timestamp, time *timestamp) Errno {
++	var ts Timespec
++	if _, _, e := Syscall(SYS_CLOCK_GETTIME, uintptr(id), uintptr(unsafe.Pointer(&ts)), 0); e != 0 {
++		return e
++	}
++	*time = ts.timestamp()
++	return 0
++}
+ 
++// SetNonblock sets O_NONBLOCK, but on stdin, stdout and stderr only for this program (see
++// virtualNonblock).
+ func SetNonblock(fd int, nonblocking bool) error {
+-	flags, err := fd_fdstat_get_flags(fd)
++	if fd >= 0 && fd < len(virtualNonblock) {
++		if _, err := sys3(SYS_FCNTL, fdarg(fd), _F_GETFL, 0); err != nil {
++			return err
++		}
++		virtualNonblock[fd] = nonblocking
++		return nil
++	}
++	fl, err := sys3(SYS_FCNTL, fdarg(fd), _F_GETFL, 0)
+ 	if err != nil {
+ 		return err
+ 	}
+ 	if nonblocking {
+-		flags |= FDFLAG_NONBLOCK
++		fl |= _O_NONBLOCK
+ 	} else {
+-		flags &^= FDFLAG_NONBLOCK
++		fl &^= _O_NONBLOCK
+ 	}
+-	errno := fd_fdstat_set_flags(int32(fd), flags)
+-	return errnoErr(errno)
++	_, err = sys3(SYS_FCNTL, fdarg(fd), _F_SETFL, uintptr(fl))
++	return err
+ }
+ 
+ type Rlimit struct {
+@@ -486,10 +546,27 @@ type Rlimit struct {
+ 	Max uint64
+ }
+ 
++// Linux's resource numbers.
+ const (
+-	RLIMIT_NOFILE = iota
++	RLIMIT_CPU    = 0x0
++	RLIMIT_FSIZE  = 0x1
++	RLIMIT_DATA   = 0x2
++	RLIMIT_STACK  = 0x3
++	RLIMIT_CORE   = 0x4
++	RLIMIT_NOFILE = 0x7
++	RLIMIT_AS     = 0x9
++
++	RLIM_INFINITY = ^uint64(0)
+ )
+ 
+ func Getrlimit(which int, lim *Rlimit) error {
+-	return ENOSYS
++	_, err := sys6(SYS_PRLIMIT64, 0, uintptr(which), 0, uintptr(unsafe.Pointer(lim)), 0, 0)
++	return err
++}
++
++// setrlimit sets a resource limit; Setrlimit is in rlimit.go, which raises the soft limit of open
++// files at start as on Unix (and StartProcess and Exec put it back for the new program).
++func setrlimit(which int, lim *Rlimit) error {
++	_, err := sys6(SYS_PRLIMIT64, 0, uintptr(which), uintptr(unsafe.Pointer(lim)), 0, 0, 0)
++	return err
+ }
+diff --git a/src/syscall/tables_wasip1.go b/src/syscall/tables_wasip1.go
+index be178c1c..074303e4 100644
+--- a/src/syscall/tables_wasip1.go
++++ b/src/syscall/tables_wasip1.go
+@@ -6,170 +6,281 @@
+ 
+ package syscall
+ 
+-import "runtime"
+-
+-// TODO: Auto-generate some day. (Hard-coded in binaries so not likely to change.)
++// collaboCore: a GOOS=wasip1 program runs on the guest's Linux, so its errors are Linux's
++// errno values (as zerrors_linux_*.go), which the system calls return as they are.
+ const (
+-	E2BIG           Errno = 1
+-	EACCES          Errno = 2
+-	EADDRINUSE      Errno = 3
+-	EADDRNOTAVAIL   Errno = 4
+-	EAFNOSUPPORT    Errno = 5
+-	EAGAIN          Errno = 6
+-	EALREADY        Errno = 7
+-	EBADF           Errno = 8
+-	EBADMSG         Errno = 9
+-	EBUSY           Errno = 10
+-	ECANCELED       Errno = 11
+-	ECHILD          Errno = 12
+-	ECONNABORTED    Errno = 13
+-	ECONNREFUSED    Errno = 14
+-	ECONNRESET      Errno = 15
+-	EDEADLK         Errno = 16
+-	EDESTADDRREQ    Errno = 17
+-	EDOM            Errno = 18
+-	EDQUOT          Errno = 19
+-	EEXIST          Errno = 20
+-	EFAULT          Errno = 21
+-	EFBIG           Errno = 22
+-	EHOSTUNREACH    Errno = 23
+-	EIDRM           Errno = 24
+-	EILSEQ          Errno = 25
+-	EINPROGRESS     Errno = 26
+-	EINTR           Errno = 27
+-	EINVAL          Errno = 28
+-	EIO             Errno = 29
+-	EISCONN         Errno = 30
+-	EISDIR          Errno = 31
+-	ELOOP           Errno = 32
+-	EMFILE          Errno = 33
+-	EMLINK          Errno = 34
+-	EMSGSIZE        Errno = 35
+-	EMULTIHOP       Errno = 36
+-	ENAMETOOLONG    Errno = 37
+-	ENETDOWN        Errno = 38
+-	ENETRESET       Errno = 39
+-	ENETUNREACH     Errno = 40
+-	ENFILE          Errno = 41
+-	ENOBUFS         Errno = 42
+-	ENODEV          Errno = 43
+-	ENOENT          Errno = 44
+-	ENOEXEC         Errno = 45
+-	ENOLCK          Errno = 46
+-	ENOLINK         Errno = 47
+-	ENOMEM          Errno = 48
+-	ENOMSG          Errno = 49
+-	ENOPROTOOPT     Errno = 50
+-	ENOSPC          Errno = 51
+-	ENOSYS          Errno = 52
+-	ENOTCONN        Errno = 53
+-	ENOTDIR         Errno = 54
+-	ENOTEMPTY       Errno = 55
+-	ENOTRECOVERABLE Errno = 56
+-	ENOTSOCK        Errno = 57
+-	ENOTSUP         Errno = 58
+-	ENOTTY          Errno = 59
+-	ENXIO           Errno = 60
+-	EOVERFLOW       Errno = 61
+-	EOWNERDEAD      Errno = 62
+-	EPERM           Errno = 63
+-	EPIPE           Errno = 64
+-	EPROTO          Errno = 65
+-	EPROTONOSUPPORT Errno = 66
+-	EPROTOTYPE      Errno = 67
+-	ERANGE          Errno = 68
+-	EROFS           Errno = 69
+-	ESPIPE          Errno = 70
+-	ESRCH           Errno = 71
+-	ESTALE          Errno = 72
+-	ETIMEDOUT       Errno = 73
+-	ETXTBSY         Errno = 74
+-	EXDEV           Errno = 75
+-	ENOTCAPABLE     Errno = 76
+-	EBADFD          Errno = 77
+-	// needed by src/net/error_unix_test.go
+-	EOPNOTSUPP = ENOTSUP
++	E2BIG           Errno = 0x7
++	EACCES          Errno = 0xd
++	EADDRINUSE      Errno = 0x62
++	EADDRNOTAVAIL   Errno = 0x63
++	EADV            Errno = 0x44
++	EAFNOSUPPORT    Errno = 0x61
++	EAGAIN          Errno = 0xb
++	EALREADY        Errno = 0x72
++	EBADE           Errno = 0x34
++	EBADF           Errno = 0x9
++	EBADFD          Errno = 0x4d
++	EBADMSG         Errno = 0x4a
++	EBADR           Errno = 0x35
++	EBADRQC         Errno = 0x38
++	EBADSLT         Errno = 0x39
++	EBFONT          Errno = 0x3b
++	EBUSY           Errno = 0x10
++	ECANCELED       Errno = 0x7d
++	ECHILD          Errno = 0xa
++	ECHRNG          Errno = 0x2c
++	ECOMM           Errno = 0x46
++	ECONNABORTED    Errno = 0x67
++	ECONNREFUSED    Errno = 0x6f
++	ECONNRESET      Errno = 0x68
++	EDEADLK         Errno = 0x23
++	EDEADLOCK       Errno = 0x23
++	EDESTADDRREQ    Errno = 0x59
++	EDOM            Errno = 0x21
++	EDOTDOT         Errno = 0x49
++	EDQUOT          Errno = 0x7a
++	EEXIST          Errno = 0x11
++	EFAULT          Errno = 0xe
++	EFBIG           Errno = 0x1b
++	EHOSTDOWN       Errno = 0x70
++	EHOSTUNREACH    Errno = 0x71
++	EHWPOISON       Errno = 0x85
++	EIDRM           Errno = 0x2b
++	EILSEQ          Errno = 0x54
++	EINPROGRESS     Errno = 0x73
++	EINTR           Errno = 0x4
++	EINVAL          Errno = 0x16
++	EIO             Errno = 0x5
++	EISCONN         Errno = 0x6a
++	EISDIR          Errno = 0x15
++	EISNAM          Errno = 0x78
++	EKEYEXPIRED     Errno = 0x7f
++	EKEYREJECTED    Errno = 0x81
++	EKEYREVOKED     Errno = 0x80
++	EL2HLT          Errno = 0x33
++	EL2NSYNC        Errno = 0x2d
++	EL3HLT          Errno = 0x2e
++	EL3RST          Errno = 0x2f
++	ELIBACC         Errno = 0x4f
++	ELIBBAD         Errno = 0x50
++	ELIBEXEC        Errno = 0x53
++	ELIBMAX         Errno = 0x52
++	ELIBSCN         Errno = 0x51
++	ELNRNG          Errno = 0x30
++	ELOOP           Errno = 0x28
++	EMEDIUMTYPE     Errno = 0x7c
++	EMFILE          Errno = 0x18
++	EMLINK          Errno = 0x1f
++	EMSGSIZE        Errno = 0x5a
++	EMULTIHOP       Errno = 0x48
++	ENAMETOOLONG    Errno = 0x24
++	ENAVAIL         Errno = 0x77
++	ENETDOWN        Errno = 0x64
++	ENETRESET       Errno = 0x66
++	ENETUNREACH     Errno = 0x65
++	ENFILE          Errno = 0x17
++	ENOANO          Errno = 0x37
++	ENOBUFS         Errno = 0x69
++	ENOCSI          Errno = 0x32
++	ENODATA         Errno = 0x3d
++	ENODEV          Errno = 0x13
++	ENOENT          Errno = 0x2
++	ENOEXEC         Errno = 0x8
++	ENOKEY          Errno = 0x7e
++	ENOLCK          Errno = 0x25
++	ENOLINK         Errno = 0x43
++	ENOMEDIUM       Errno = 0x7b
++	ENOMEM          Errno = 0xc
++	ENOMSG          Errno = 0x2a
++	ENONET          Errno = 0x40
++	ENOPKG          Errno = 0x41
++	ENOPROTOOPT     Errno = 0x5c
++	ENOSPC          Errno = 0x1c
++	ENOSR           Errno = 0x3f
++	ENOSTR          Errno = 0x3c
++	ENOSYS          Errno = 0x26
++	ENOTBLK         Errno = 0xf
++	ENOTCONN        Errno = 0x6b
++	ENOTDIR         Errno = 0x14
++	ENOTEMPTY       Errno = 0x27
++	ENOTNAM         Errno = 0x76
++	ENOTRECOVERABLE Errno = 0x83
++	ENOTSOCK        Errno = 0x58
++	ENOTSUP         Errno = 0x5f
++	ENOTTY          Errno = 0x19
++	ENOTUNIQ        Errno = 0x4c
++	ENXIO           Errno = 0x6
++	EOPNOTSUPP      Errno = 0x5f
++	EOVERFLOW       Errno = 0x4b
++	EOWNERDEAD      Errno = 0x82
++	EPERM           Errno = 0x1
++	EPFNOSUPPORT    Errno = 0x60
++	EPIPE           Errno = 0x20
++	EPROTO          Errno = 0x47
++	EPROTONOSUPPORT Errno = 0x5d
++	EPROTOTYPE      Errno = 0x5b
++	ERANGE          Errno = 0x22
++	EREMCHG         Errno = 0x4e
++	EREMOTE         Errno = 0x42
++	EREMOTEIO       Errno = 0x79
++	ERESTART        Errno = 0x55
++	ERFKILL         Errno = 0x84
++	EROFS           Errno = 0x1e
++	ESHUTDOWN       Errno = 0x6c
++	ESOCKTNOSUPPORT Errno = 0x5e
++	ESPIPE          Errno = 0x1d
++	ESRCH           Errno = 0x3
++	ESRMNT          Errno = 0x45
++	ESTALE          Errno = 0x74
++	ESTRPIPE        Errno = 0x56
++	ETIME           Errno = 0x3e
++	ETIMEDOUT       Errno = 0x6e
++	ETOOMANYREFS    Errno = 0x6d
++	ETXTBSY         Errno = 0x1a
++	EUCLEAN         Errno = 0x75
++	EUNATCH         Errno = 0x31
++	EUSERS          Errno = 0x57
++	EWOULDBLOCK     Errno = 0xb
++	EXDEV           Errno = 0x12
++	EXFULL          Errno = 0x36
++
++	// WASI's, which Linux has not: never returned here.
++	ENOTCAPABLE Errno = 0x1000
+ )
+ 
+-// TODO: Auto-generate some day. (Hard-coded in binaries so not likely to change.)
++// Error table
+ var errorstr = [...]string{
+-	E2BIG:           "Argument list too long",
+-	EACCES:          "Permission denied",
+-	EADDRINUSE:      "Address already in use",
+-	EADDRNOTAVAIL:   "Address not available",
+-	EAFNOSUPPORT:    "Address family not supported by protocol family",
+-	EAGAIN:          "Try again",
+-	EALREADY:        "Socket already connected",
+-	EBADF:           "Bad file number",
+-	EBADFD:          "file descriptor in bad state",
+-	EBADMSG:         "Trying to read unreadable message",
+-	EBUSY:           "Device or resource busy",
+-	ECANCELED:       "Operation canceled.",
+-	ECHILD:          "No child processes",
+-	ECONNABORTED:    "Connection aborted",
+-	ECONNREFUSED:    "Connection refused",
+-	ECONNRESET:      "Connection reset by peer",
+-	EDEADLK:         "Deadlock condition",
+-	EDESTADDRREQ:    "Destination address required",
+-	EDOM:            "Math arg out of domain of func",
+-	EDQUOT:          "Quota exceeded",
+-	EEXIST:          "File exists",
+-	EFAULT:          "Bad address",
+-	EFBIG:           "File too large",
+-	EHOSTUNREACH:    "Host is unreachable",
+-	EIDRM:           "Identifier removed",
+-	EILSEQ:          "EILSEQ",
+-	EINPROGRESS:     "Connection already in progress",
+-	EINTR:           "Interrupted system call",
+-	EINVAL:          "Invalid argument",
+-	EIO:             "I/O error",
+-	EISCONN:         "Socket is already connected",
+-	EISDIR:          "Is a directory",
+-	ELOOP:           "Too many symbolic links",
+-	EMFILE:          "Too many open files",
+-	EMLINK:          "Too many links",
+-	EMSGSIZE:        "Message too long",
+-	EMULTIHOP:       "Multihop attempted",
+-	ENAMETOOLONG:    "File name too long",
+-	ENETDOWN:        "Network interface is not configured",
+-	ENETRESET:       "Network dropped connection on reset",
+-	ENETUNREACH:     "Network is unreachable",
+-	ENFILE:          "File table overflow",
+-	ENOBUFS:         "No buffer space available",
+-	ENODEV:          "No such device",
+-	ENOENT:          "No such file or directory",
+-	ENOEXEC:         "Exec format error",
+-	ENOLCK:          "No record locks available",
+-	ENOLINK:         "The link has been severed",
+-	ENOMEM:          "Out of memory",
+-	ENOMSG:          "No message of desired type",
+-	ENOPROTOOPT:     "Protocol not available",
+-	ENOSPC:          "No space left on device",
+-	ENOSYS:          "Not implemented on " + runtime.GOOS,
+-	ENOTCONN:        "Socket is not connected",
+-	ENOTDIR:         "Not a directory",
+-	ENOTEMPTY:       "Directory not empty",
+-	ENOTRECOVERABLE: "State not recoverable",
+-	ENOTSOCK:        "Socket operation on non-socket",
+-	ENOTSUP:         "Not supported",
+-	ENOTTY:          "Not a typewriter",
+-	ENXIO:           "No such device or address",
+-	EOVERFLOW:       "Value too large for defined data type",
+-	EOWNERDEAD:      "Owner died",
+-	EPERM:           "Operation not permitted",
+-	EPIPE:           "Broken pipe",
+-	EPROTO:          "Protocol error",
+-	EPROTONOSUPPORT: "Unknown protocol",
+-	EPROTOTYPE:      "Protocol wrong type for socket",
+-	ERANGE:          "Math result not representable",
+-	EROFS:           "Read-only file system",
+-	ESPIPE:          "Illegal seek",
+-	ESRCH:           "No such process",
+-	ESTALE:          "Stale file handle",
+-	ETIMEDOUT:       "Connection timed out",
+-	ETXTBSY:         "Text file busy",
+-	EXDEV:           "Cross-device link",
+-	ENOTCAPABLE:     "Capabilities insufficient",
++	1:   "operation not permitted",
++	2:   "no such file or directory",
++	3:   "no such process",
++	4:   "interrupted system call",
++	5:   "input/output error",
++	6:   "no such device or address",
++	7:   "argument list too long",
++	8:   "exec format error",
++	9:   "bad file descriptor",
++	10:  "no child processes",
++	11:  "resource temporarily unavailable",
++	12:  "cannot allocate memory",
++	13:  "permission denied",
++	14:  "bad address",
++	15:  "block device required",
++	16:  "device or resource busy",
++	17:  "file exists",
++	18:  "invalid cross-device link",
++	19:  "no such device",
++	20:  "not a directory",
++	21:  "is a directory",
++	22:  "invalid argument",
++	23:  "too many open files in system",
++	24:  "too many open files",
++	25:  "inappropriate ioctl for device",
++	26:  "text file busy",
++	27:  "file too large",
++	28:  "no space left on device",
++	29:  "illegal seek",
++	30:  "read-only file system",
++	31:  "too many links",
++	32:  "broken pipe",
++	33:  "numerical argument out of domain",
++	34:  "numerical result out of range",
++	35:  "resource deadlock avoided",
++	36:  "file name too long",
++	37:  "no locks available",
++	38:  "function not implemented",
++	39:  "directory not empty",
++	40:  "too many levels of symbolic links",
++	42:  "no message of desired type",
++	43:  "identifier removed",
++	44:  "channel number out of range",
++	45:  "level 2 not synchronized",
++	46:  "level 3 halted",
++	47:  "level 3 reset",
++	48:  "link number out of range",
++	49:  "protocol driver not attached",
++	50:  "no CSI structure available",
++	51:  "level 2 halted",
++	52:  "invalid exchange",
++	53:  "invalid request descriptor",
++	54:  "exchange full",
++	55:  "no anode",
++	56:  "invalid request code",
++	57:  "invalid slot",
++	59:  "bad font file format",
++	60:  "device not a stream",
++	61:  "no data available",
++	62:  "timer expired",
++	63:  "out of streams resources",
++	64:  "machine is not on the network",
++	65:  "package not installed",
++	66:  "object is remote",
++	67:  "link has been severed",
++	68:  "advertise error",
++	69:  "srmount error",
++	70:  "communication error on send",
++	71:  "protocol error",
++	72:  "multihop attempted",
++	73:  "RFS specific error",
++	74:  "bad message",
++	75:  "value too large for defined data type",
++	76:  "name not unique on network",
++	77:  "file descriptor in bad state",
++	78:  "remote address changed",
++	79:  "can not access a needed shared library",
++	80:  "accessing a corrupted shared library",
++	81:  ".lib section in a.out corrupted",
++	82:  "attempting to link in too many shared libraries",
++	83:  "cannot exec a shared library directly",
++	84:  "invalid or incomplete multibyte or wide character",
++	85:  "interrupted system call should be restarted",
++	86:  "streams pipe error",
++	87:  "too many users",
++	88:  "socket operation on non-socket",
++	89:  "destination address required",
++	90:  "message too long",
++	91:  "protocol wrong type for socket",
++	92:  "protocol not available",
++	93:  "protocol not supported",
++	94:  "socket type not supported",
++	95:  "operation not supported",
++	96:  "protocol family not supported",
++	97:  "address family not supported by protocol",
++	98:  "address already in use",
++	99:  "cannot assign requested address",
++	100: "network is down",
++	101: "network is unreachable",
++	102: "network dropped connection on reset",
++	103: "software caused connection abort",
++	104: "connection reset by peer",
++	105: "no buffer space available",
++	106: "transport endpoint is already connected",
++	107: "transport endpoint is not connected",
++	108: "cannot send after transport endpoint shutdown",
++	109: "too many references: cannot splice",
++	110: "connection timed out",
++	111: "connection refused",
++	112: "host is down",
++	113: "no route to host",
++	114: "operation already in progress",
++	115: "operation now in progress",
++	116: "stale file handle",
++	117: "structure needs cleaning",
++	118: "not a XENIX named type file",
++	119: "no XENIX semaphores available",
++	120: "is a named type file",
++	121: "remote I/O error",
++	122: "disk quota exceeded",
++	123: "no medium found",
++	124: "wrong medium type",
++	125: "operation canceled",
++	126: "required key not available",
++	127: "key has expired",
++	128: "key has been revoked",
++	129: "key was rejected by service",
++	130: "owner died",
++	131: "state not recoverable",
++	132: "operation not possible due to RF-kill",
++	133: "memory page has hardware error",
+ }
+ 
+ // Do the interface allocations only once for common
+diff --git a/src/time/zoneinfo_unix.go b/src/time/zoneinfo_unix.go
+index b52c67d0..b54b6710 100644
+--- a/src/time/zoneinfo_unix.go
++++ b/src/time/zoneinfo_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix && !ios && !android
++//go:build (unix && !ios && !android) || wasip1
+ 
+ // Parse "zoneinfo" time zone file.
+ // This is a fairly standard file format used on OS X, Linux, BSD, Sun, and others.
+diff --git a/src/time/zoneinfo_wasip1.go b/src/time/zoneinfo_wasip1.go
+deleted file mode 100644
+index b6c8bbc3..00000000
+--- a/src/time/zoneinfo_wasip1.go
++++ /dev/null
+@@ -1,12 +0,0 @@
+-// Copyright 2023 The Go Authors. All rights reserved.
+-// Use of this source code is governed by a BSD-style
+-// license that can be found in the LICENSE file.
+-
+-package time
+-
+-// in wasip1 zoneinfo is managed by the runtime.
+-var platformZoneSources = []string{}
+-
+-func initLocal() {
+-	localLoc.name = "Local"
+-}

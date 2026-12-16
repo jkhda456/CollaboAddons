@@ -42,11 +42,10 @@ pointer_width=32
 build_flags=
 suppress_build_script_link_lines=true
 EOF
-  # tombl's libc fork, as cryptography's build names it. (Cargo.lock pins crates.io's libc 0.2.177,
-  # an older version than the fork's, so cargo leaves the patch unused, as with cryptography's and
-  # the python step's crates; what pyo3-ffi takes from libc — size_t, ssize_t, intptr_t, wchar_t,
-  # FILE, getenv — is the same in both: they differ in the layout of structs such as stat.)
-  LIBC="patch.crates-io.libc.path=\"$ROOT/.tools/rust-wasm/libc\""
+  # the guest's libc in place of crates.io's (tools/lib.sh rust_env: RUST_LIBC)
+  LIBC="$RUST_LIBC"
+  rust_libc_check "$S"
+  rust_target_std "$BP/target" "$STD_STAMP"
   (
     cd "$S"
     export RUSTC="$RUSTC_PIC" CARGO_TARGET_DIR="$BP/target" PYO3_CONFIG_FILE="$BP/pyo3-config.txt"

@@ -56,8 +56,10 @@ computer finds when it connects, through the policy:
   probes and the ACK, FIN, NULL and Xmas scans get no answer from addresses other than the gateway
   (`addons/mod/0015`), as behind a firewall (`filtered`, `open|filtered`): the engine cannot tell.
   Where ICMP is blocked, `-Pn` skips discovery.
-- **UDP is not carried**, except DNS: port 53 at any address is answered by the engine's resolver,
-  so `-sU` finds 53 open everywhere and the other ports `open|filtered`.
+- **UDP is not carried**, except DNS: a question to port 53 at any address goes to that address
+  (under the policy; one it refuses gets REFUSED), so `-sU` finds 53 open where a DNS server
+  answers and the other ports `open|filtered`. Reverse lookups (`-R`, the default for hosts that are
+  up) go to the guest's resolver, which passes them to this computer's DNS servers.
 - **Version detection (`-sV`) and the scripts** run over real connections and see the real
   services: banners, HTTP, TLS certificates and ciphers, SSH algorithms and host keys.
 - **OS detection (`-O`)** and **traceroute** see the engine's stack one hop away, not the remote

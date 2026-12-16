@@ -1,0 +1,25 @@
+[package]
+name = "codex-collabo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "collaboCore: codex in the sandbox's guest (HTTP through the host, the app's settings)"
+
+[lib]
+doctest = false
+
+[dependencies]
+bytes = { workspace = true }
+futures = { workspace = true, features = ["std"] }
+http = { workspace = true }
+http-body = "1.0.1"
+libc = { workspace = true }
+reqwest = { workspace = true, features = ["stream"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+toml = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

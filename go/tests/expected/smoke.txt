@@ -1,0 +1,46 @@
+platform: wasip1 wasm go1.27.5
+cpus > 0: true gomaxprocs: 1
+executable: smokeprog <nil>
+mode: -rw-r-----
+chmod: -rwxr-xr-x
+umask: -rw-------
+symlink: a.txt true
+nlink: 2
+mtime: 2020-01-02T03:04:05Z
+truncate: "he"
+append: "heXY"
+not exist: true
+exist: true
+readdir: a.txt d/ h2 l u
+walk: . a.txt d d/e h2 l u
+chdir: /d
+relative: "heXY" <nil>
+fchdir: /d/e
+root escape refused: true
+path error: true true open /etc/shadow-nope: no such file or directory
+exec: "out\nerr\n" exit true exit status 3
+lookpath: true <nil>
+stdin: "in\n" <nil>
+dir env: "/tmp\nbar\n" <nil>
+missing: true fork/exec /nonexistent: no such file or directory
+extra file: "via fd 3"
+child signal: "child got terminated" exit status 7
+killed: true killed signal: killed
+context: signal: killed
+setpgid: true true <nil>
+pipe lines: 100000
+pipe deadline: true
+100 sleeps of 100ms in parallel: true
+ticker: ok
+zone: 2020-01-02T12:04:05+09:00
+TZ: "22:04 EST" <nil>, "03:04 UTC" <nil>, "03:04 UTC" <nil>
+self signal: user defined signal 1
+signal from another process: hangup
+ignored signal: still here
+http: 200 "POST /x"
+refused after close: true
+udp: "ping" "pong"
+unix: "echo"
+unix socket removed: true
+connection refused: true
+localhost: true <nil>

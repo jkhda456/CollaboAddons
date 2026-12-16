@@ -1,0 +1,31 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -30,7 +30,7 @@
+ }
+ 
+ cfg_net! {
+-    #[cfg(not(target_arch = "wasm32"))]
++    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+     pub mod udp;
+     pub mod net;
+ }
+--- a/src/task/task_tracker.rs
++++ b/src/task/task_tracker.rs
+@@ -447,7 +447,7 @@
+     #[inline]
+     #[track_caller]
+     #[cfg(feature = "rt")]
+-    #[cfg(not(target_family = "wasm"))]
++    #[cfg(not(all(target_family = "wasm", not(target_os = "linux"))))]
+     #[cfg_attr(docsrs, doc(cfg(feature = "rt")))]
+     pub fn spawn_blocking<F, T>(&self, task: F) -> JoinHandle<T>
+     where
+@@ -469,7 +469,7 @@
+     #[inline]
+     #[track_caller]
+     #[cfg(feature = "rt")]
+-    #[cfg(not(target_family = "wasm"))]
++    #[cfg(not(all(target_family = "wasm", not(target_os = "linux"))))]
+     #[cfg_attr(docsrs, doc(cfg(feature = "rt")))]
+     pub fn spawn_blocking_on<F, T>(&self, task: F, handle: &Handle) -> JoinHandle<T>
+     where

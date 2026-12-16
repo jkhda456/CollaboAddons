@@ -1,0 +1,42 @@
+Linux on WebAssembly (wasm32-unknown-linux-musl: tombl/linux's wasm32 port, collaboCore's guest) as a
+target. maturin knew wasm32 only for Emscripten and WASI, and stopped at "wasm32 is not supported
+on Linux". There CPython's platform is linux-wasm (`uname -m` is wasm), so maturin's Linux tag,
+linux_<machine>, is the right one; but musl made its default compatibility musllinux_1_2, which
+that interpreter does not take (pip there knows linux_wasm alone) and whose audit parses the
+module as ELF ("Invalid magic number"): on wasm32 Linux the default is linux, as on the Linux
+architectures without a manylinux policy (pip's PEP 517 build passes --compatibility off already).
+
+--- a/src/target/mod.rs
++++ b/src/target/mod.rs
+@@ -196,6 +196,9 @@
+             Arch::Mips,
+             Arch::Sparc64,
+             Arch::LoongArch64,
++            // Linux on WebAssembly (tombl/linux's wasm32 port, musl): CPython's platform there is
++            // linux-wasm (`uname -m`), so its wheels are linux_wasm
++            Arch::Wasm32,
+         ],
+         Os::Windows => &[Arch::X86, Arch::X86_64, Arch::Aarch64],
+         Os::Macos => &[Arch::Aarch64, Arch::X86_64],
+--- a/src/build_context/builder.rs
++++ b/src/build_context/builder.rs
+@@ -10,7 +10,7 @@
+ use crate::pyproject_toml::{FeatureSpec, SbomConfig};
+ use crate::python_interpreter::{InterpreterResolver, PythonInterpreter};
+ use crate::target::{
+-    detect_arch_from_python, detect_target_from_cross_python, is_arch_supported_by_pypi,
++    Arch, detect_arch_from_python, detect_target_from_cross_python, is_arch_supported_by_pypi,
+ };
+ use crate::{
+     ArtifactContext, BridgeModel, BuildContext, ProjectContext, PyProjectToml, PythonContext,
+@@ -509,6 +509,10 @@
+                 } else {
+                     Some(target.get_minimum_manylinux_tag().into())
+                 }
++            } else if target.is_linux() && target.target_arch() == Arch::Wasm32 {
++                // Linux on WebAssembly: its interpreter takes no manylinux or musllinux wheel
++                // (linux_wasm alone), and a module there is a WebAssembly one, no ELF to audit
++                Some(PlatformTag::Linux.into())
+             } else if target.is_musl_libc() && !bridge.is_bin() {
+                 Some(PlatformTag::Musllinux { major: 1, minor: 2 }.into())
+             } else {

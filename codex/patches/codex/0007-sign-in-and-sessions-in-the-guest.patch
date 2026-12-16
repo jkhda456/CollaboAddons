@@ -1,0 +1,100 @@
+--- a/codex-rs/cli/src/main.rs
++++ b/codex-rs/cli/src/main.rs
+@@ -1588,6 +1588,15 @@
+                     } else if login_cli.with_access_token {
+                         let access_token = read_access_token_from_stdin();
+                         run_login_with_access_token(login_cli.config_overrides, access_token).await;
++                    } else if codex_collabo::in_guest() {
++                        // collaboCore: the browser sign-in needs a browser and its redirect to
++                        // this machine's localhost, which the sandbox has not: a one-time code.
++                        run_login_with_device_code(
++                            login_cli.config_overrides,
++                            login_cli.issuer_base_url,
++                            login_cli.client_id,
++                        )
++                        .await;
+                     } else {
+                         run_login_with_chatgpt(login_cli.config_overrides).await;
+                     }
+@@ -2380,6 +2389,11 @@
+     remote_auth_token_env: Option<String>,
+     arg0_paths: Arg0DispatchPaths,
+ ) -> std::io::Result<AppExitInfo> {
++    // collaboCore: no shared background server in the sandbox (starting one needs an installed
++    // Codex package); the server runs in this process, as with --no-daemon.
++    if codex_collabo::in_guest() && remote.is_none() && !interactive.agents_overview {
++        interactive.no_daemon = true;
++    }
+     if interactive.no_daemon {
+         if interactive.agents_overview {
+             return Ok(AppExitInfo::fatal(
+--- a/codex-rs/tui/src/onboarding/auth.rs
++++ b/codex-rs/tui/src/onboarding/auth.rs
+@@ -350,7 +350,13 @@
+     }
+ 
+     fn displayed_sign_in_options(&self) -> Vec<SignInOption> {
+-        let mut options = vec![SignInOption::ChatGpt];
++        // collaboCore: signing in through a browser needs one, and its redirect to this machine's
++        // localhost, neither of which the sandbox has: only the one-time code (and an API key).
++        let mut options = if codex_collabo::in_guest() {
++            Vec::new()
++        } else {
++            vec![SignInOption::ChatGpt]
++        };
+         if self.is_chatgpt_login_allowed() {
+             options.push(SignInOption::DeviceCode);
+         }
+@@ -366,7 +372,9 @@
+     fn selectable_sign_in_options(&self) -> Vec<SignInOption> {
+         let mut options = Vec::new();
+         if self.is_chatgpt_login_allowed() {
+-            options.push(SignInOption::ChatGpt);
++            if !codex_collabo::in_guest() {
++                options.push(SignInOption::ChatGpt);
++            }
+             options.push(SignInOption::DeviceCode);
+         }
+         if self.is_api_login_allowed() {
+@@ -404,7 +412,11 @@
+         match option {
+             SignInOption::ChatGpt => {
+                 if self.is_chatgpt_login_allowed() {
+-                    self.start_chatgpt_login();
++                    if codex_collabo::in_guest() {
++                        self.start_device_code_login();
++                    } else {
++                        self.start_chatgpt_login();
++                    }
+                 }
+             }
+             SignInOption::DeviceCode => {
+@@ -430,7 +442,11 @@
+     }
+ 
+     fn disallow_api_login(&mut self) {
+-        self.highlighted_mode = SignInOption::ChatGpt;
++        self.highlighted_mode = if codex_collabo::in_guest() {
++            SignInOption::DeviceCode
++        } else {
++            SignInOption::ChatGpt
++        };
+         self.set_error(Some(API_KEY_DISABLED_MESSAGE.to_string()));
+         *self.sign_in_state.write().unwrap() = SignInState::PickMode;
+         self.request_frame.schedule_frame();
+--- a/codex-rs/tui/src/onboarding/onboarding_screen.rs
++++ b/codex-rs/tui/src/onboarding/onboarding_screen.rs
+@@ -163,7 +163,12 @@
+         if show_login_screen {
+             let highlighted_mode =
+                 if auth_config.is_login_method_allowed(ForcedLoginMethod::Chatgpt) {
+-                    SignInOption::ChatGpt
++                    // collaboCore: no browser in the sandbox; a one-time code instead.
++                    if codex_collabo::in_guest() {
++                        SignInOption::DeviceCode
++                    } else {
++                        SignInOption::ChatGpt
++                    }
+                 } else {
+                     SignInOption::ApiKey
+                 };

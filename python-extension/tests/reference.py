@@ -40,7 +40,8 @@ REF = os.path.join(A, "build/reference")
 SSL = os.path.join(REF, "ssl")
 PACKAGES = {"numpy_check": ["numpy"], "pillow_check": ["numpy", "pillow"], "lief_check": ["lief"], "lxml_check": ["lxml"],
             "cffi_check": ["pycparser", "cffi"], "cryptography_check": ["pycparser", "cffi", "cryptography"],
-            "rpds_check": ["rpds-py"], "unicorn_check": ["unicorn"]}
+            "rpds_check": ["rpds-py"], "unicorn_check": ["unicorn"],
+            "maturin_check": ["maturin"]}
 # mcp's: what it needs of the Python image's (python/packages.lock), the add-on's compiled packages,
 # and its wheels (packages/mcp)
 PACKAGES["mcp_check"] = ["pydantic", "pydantic-core", "annotated-types", "typing-inspection", "typing-extensions", "anyio",
@@ -149,7 +150,12 @@ def install(name, version, dest=None):
         if hashlib.sha256(data).hexdigest() != u["digests"]["sha256"]:
             sys.exit(f"{u['filename']}: checksum mismatch")
         open(path, "wb").write(data)
-    zipfile.ZipFile(path).extractall(dest)
+    with zipfile.ZipFile(path) as z:
+        z.extractall(dest)
+        # a wheel's scripts (maturin's program), executable as pip installs them
+        for name in z.namelist():
+            if re.fullmatch(r"[^/]+\.data/scripts/[^/]+", name):
+                os.chmod(os.path.join(dest, name), 0o755)
     open(marker, "w").close()
     return dest
 

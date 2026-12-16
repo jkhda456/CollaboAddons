@@ -1,0 +1,10 @@
+# Pinned downloads (name sha256 url), read by build.sh. GO_SRC (default /mnt/utm/original/go-1.27.5) is
+# the Go 1.27.5 source as released: the same files as go1.27.5.src.tar.gz (`./build.sh verify-src`
+# compares them), which the src stage unpacks when GO_SRC is not there. The bootstrap is the official
+# Go 1.27.5 for this machine (one of the two lines, by `uname -m`): it builds the host's toolchain,
+# which cross-compiles the guest's.
+DOWNLOADS="
+go1.27.5.src.tar.gz 72b8bac669666b1a72706f0703babf8936f316183afd4cdc479adb2a59b34779 https://dl.google.com/go/go1.27.5.src.tar.gz
+go1.27.5.linux-arm64.tar.gz 6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb https://dl.google.com/go/go1.27.5.linux-arm64.tar.gz
+go1.27.5.linux-amd64.tar.gz 174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91 https://dl.google.com/go/go1.27.5.linux-amd64.tar.gz
+"

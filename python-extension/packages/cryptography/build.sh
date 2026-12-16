@@ -75,6 +75,9 @@ build_flags=
 suppress_build_script_link_lines=true
 EOF
   T="${RUST_TARGET//-/_}"
+  # the guest's libc in place of crates.io's (tools/lib.sh rust_env: RUST_LIBC)
+  rust_libc_check "$S/src/rust"
+  rust_target_std "$BP/target" "$STD_STAMP"
   (
     cd "$S"
     export RUSTC="$RUSTC_PIC" CARGO_TARGET_DIR="$BP/target" PYO3_CONFIG_FILE="$BP/pyo3-config.txt"
@@ -84,7 +87,7 @@ EOF
     export PYO3_PYTHON="$B/host/bin/python3-guest" PYTHONPATH="$B/cffi/host-site"
     export RUSTFLAGS="-Crelocation-model=pic --remap-path-prefix=$S=/usr/src/cryptography --remap-path-prefix=$CARGO_HOME=/usr/src/cargo"
     log_run "$LOG" cargo +"$RUST_NIGHTLY" rustc --release --lib --target "$RUST_TARGET" -j"$JOBS" \
-      --manifest-path src/rust/Cargo.toml --config "patch.crates-io.libc.path=\"$ROOT/.tools/rust-wasm/libc\"" \
+      --manifest-path src/rust/Cargo.toml --config "$RUST_LIBC" \
       --crate-type staticlib
   )
   A="$BP/target/$RUST_TARGET/release/libcryptography_rust.a"
@@ -99,7 +102,7 @@ EOF
   # (tools/crates.py). Rust's standard library's: ../../build.sh, with libc++'s
   (cd "$S" && RUSTC="$RUSTC_PIC" cargo +"$RUST_NIGHTLY" metadata --format-version 1 --offline \
      --manifest-path src/rust/Cargo.toml --filter-platform "$RUST_TARGET" \
-     --config "patch.crates-io.libc.path=\"$ROOT/.tools/rust-wasm/libc\"" 2>>"$LOG") \
+     --config "$RUST_LIBC" 2>>"$LOG") \
     | "$HOSTPY" "$PYEXT/tools/crates.py" cryptography-rust cryptography/hazmat/bindings/_rust.abi3.so > "$BP/crates.txt"
   grep -q "^  pyo3 " "$BP/crates.txt" || { echo "no crate list (cargo metadata: $LOG)" >&2; exit 1; }
   "$HOSTPY" "$PYEXT/tools/dist-info.py" "$S" "$SITE" --license "openssl-LICENSE.txt=$(echo "$BP"/deps-src/openssl-*/LICENSE.txt)" \

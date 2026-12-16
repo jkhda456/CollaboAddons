@@ -1,0 +1,1229 @@
+Go's own tests of the ported packages, for the guest (tests/std.sh runs them there).
+
+- The Unix tests of what the port has, on wasip1 too: os (processes, environment, getwd, pipes and
+  SIGPIPE, deadlines, raw conns), os/exec (exec_unix, exec_posix, lp_unix), os/signal (all of
+  signal_test.go), syscall (process groups and terminals, dirent, rlimit), net (raw conns,
+  FileConn and FileListener, dial, sendfile).
+- WASI's skips gone where the guest has the feature: chmod, chown and permissions, pipes, signals,
+  absolute symlinks, os.Root's consistency with the plain calls (no path cleaning), Dialer.Control,
+  unnamed and unlinked Unix sockets, sendfile from pipes, the TZ tests of time, crypto/tls's
+  second Close of a connection.
+- What the tests expect of Linux, expected of wasip1 too: os.Root's trailing slashes on symlinks,
+  long paths in RemoveAll, regular files not pollable, abstract Unix sockets.
+- One skip: TestReadNonblockingFd (stdin is always in the poller here, so a read of it waits
+  rather than returning EAGAIN when the program has set O_NONBLOCK itself).
+- syscall: the test exports for wasip1 are Linux's (Tcgetpgrp, Tcsetpgrp), WASI's path joining
+  tests are gone with it; net: socktest's hooks on wasip1 (main_unix_test.go, main_wasm_test.go
+  js's only), no FileConn tests of WASI's preopened sockets (file_wasip1_test.go).
+
+diff --git a/src/crypto/tls/handshake_client_test.go b/src/crypto/tls/handshake_client_test.go
+index 95a1abc7..0039385e 100644
+--- a/src/crypto/tls/handshake_client_test.go
++++ b/src/crypto/tls/handshake_client_test.go
+@@ -2652,7 +2652,7 @@ func TestClientHandshakeContextCancellation(t *testing.T) {
+ 	if err != context.Canceled {
+ 		t.Errorf("Unexpected client handshake error: %v", err)
+ 	}
+-	if runtime.GOOS == "js" || runtime.GOOS == "wasip1" {
++	if runtime.GOOS == "js" {
+ 		t.Skip("conn.Close does not error as expected when called multiple times on GOOS=js or GOOS=wasip1")
+ 	}
+ 	err = cli.Close()
+diff --git a/src/crypto/tls/handshake_server_test.go b/src/crypto/tls/handshake_server_test.go
+index a64c04df..59680686 100644
+--- a/src/crypto/tls/handshake_server_test.go
++++ b/src/crypto/tls/handshake_server_test.go
+@@ -2090,7 +2090,7 @@ func TestServerHandshakeContextCancellation(t *testing.T) {
+ 	if err != context.Canceled {
+ 		t.Errorf("Unexpected server handshake error: %v", err)
+ 	}
+-	if runtime.GOOS == "js" || runtime.GOOS == "wasip1" {
++	if runtime.GOOS == "js" {
+ 		t.Skip("conn.Close does not error as expected when called multiple times on GOOS=js or GOOS=wasip1")
+ 	}
+ 	err = conn.Close()
+diff --git a/src/internal/syscall/unix/fchmodat_test.go b/src/internal/syscall/unix/fchmodat_test.go
+index 49a09853..e0a5fe75 100644
+--- a/src/internal/syscall/unix/fchmodat_test.go
++++ b/src/internal/syscall/unix/fchmodat_test.go
+@@ -9,16 +9,11 @@ package unix_test
+ import (
+ 	"internal/syscall/unix"
+ 	"os"
+-	"runtime"
+ 	"testing"
+ )
+ 
+ // TestFchmodAtSymlinkNofollow verifies that Fchmodat honors the AT_SYMLINK_NOFOLLOW flag.
+ func TestFchmodatSymlinkNofollow(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("wasip1 doesn't support chmod")
+-	}
+-
+ 	dir := t.TempDir()
+ 	filename := dir + "/file"
+ 	linkname := dir + "/symlink"
+diff --git a/src/net/dial_test.go b/src/net/dial_test.go
+index 8f0ce775..ce8dd40a 100644
+--- a/src/net/dial_test.go
++++ b/src/net/dial_test.go
+@@ -989,7 +989,7 @@ func TestDialerControl(t *testing.T) {
+ 	switch runtime.GOOS {
+ 	case "plan9":
+ 		t.Skipf("not supported on %s", runtime.GOOS)
+-	case "js", "wasip1":
++	case "js":
+ 		t.Skipf("skipping: fake net does not support Dialer.Control")
+ 	}
+ 
+@@ -1034,7 +1034,7 @@ func TestDialerControlContext(t *testing.T) {
+ 	switch runtime.GOOS {
+ 	case "plan9":
+ 		t.Skipf("%s does not have full support of socktest", runtime.GOOS)
+-	case "js", "wasip1":
++	case "js":
+ 		t.Skipf("skipping: fake net does not support Dialer.ControlContext")
+ 	}
+ 	t.Run("StreamDial", func(t *testing.T) {
+@@ -1068,7 +1068,7 @@ func TestDialContext(t *testing.T) {
+ 	switch runtime.GOOS {
+ 	case "plan9":
+ 		t.Skipf("not supported on %s", runtime.GOOS)
+-	case "js", "wasip1":
++	case "js":
+ 		t.Skipf("skipping: fake net does not support Dialer.ControlContext")
+ 	}
+ 
+diff --git a/src/net/dial_unix_test.go b/src/net/dial_unix_test.go
+index d0df0b71..9c914808 100644
+--- a/src/net/dial_unix_test.go
++++ b/src/net/dial_unix_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package net
+ 
+diff --git a/src/net/file_test.go b/src/net/file_test.go
+index 51e54ff5..81633857 100644
+--- a/src/net/file_test.go
++++ b/src/net/file_test.go
+@@ -29,7 +29,7 @@ var fileConnTests = []struct {
+ 
+ func TestFileConn(t *testing.T) {
+ 	switch runtime.GOOS {
+-	case "plan9", "js", "wasip1":
++	case "plan9", "js":
+ 		t.Skipf("not supported on %s", runtime.GOOS)
+ 	}
+ 
+@@ -131,7 +131,7 @@ var fileListenerTests = []struct {
+ 
+ func TestFileListener(t *testing.T) {
+ 	switch runtime.GOOS {
+-	case "plan9", "js", "wasip1":
++	case "plan9", "js":
+ 		t.Skipf("not supported on %s", runtime.GOOS)
+ 	}
+ 
+@@ -224,7 +224,7 @@ var filePacketConnTests = []struct {
+ 
+ func TestFilePacketConn(t *testing.T) {
+ 	switch runtime.GOOS {
+-	case "plan9", "js", "wasip1":
++	case "plan9", "js":
+ 		t.Skipf("not supported on %s", runtime.GOOS)
+ 	}
+ 
+@@ -292,7 +292,7 @@ func TestFilePacketConn(t *testing.T) {
+ // Issue 24483.
+ func TestFileCloseRace(t *testing.T) {
+ 	switch runtime.GOOS {
+-	case "plan9", "js", "wasip1":
++	case "plan9", "js":
+ 		t.Skipf("not supported on %s", runtime.GOOS)
+ 	}
+ 	if !testableNetwork("tcp") {
+diff --git a/src/net/file_unix_test.go b/src/net/file_unix_test.go
+index 0499a024..2cf74489 100644
+--- a/src/net/file_unix_test.go
++++ b/src/net/file_unix_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package net
+ 
+diff --git a/src/net/file_wasip1_test.go b/src/net/file_wasip1_test.go
+deleted file mode 100644
+index 91f57eec..00000000
+--- a/src/net/file_wasip1_test.go
++++ /dev/null
+@@ -1,112 +0,0 @@
+-// Copyright 2023 The Go Authors. All rights reserved.
+-// Use of this source code is governed by a BSD-style
+-// license that can be found in the LICENSE file.
+-
+-//go:build wasip1
+-
+-package net
+-
+-import (
+-	"syscall"
+-	"testing"
+-)
+-
+-// The tests in this file intend to validate the ability for net.FileConn and
+-// net.FileListener to handle both TCP and UDP sockets. Ideally we would test
+-// the public interface by constructing an *os.File from a file descriptor
+-// opened on a socket, but the WASI preview 1 specification is too limited to
+-// support this approach for UDP sockets. Instead, we test the internals that
+-// make it possible for WASI host runtimes and guest programs to integrate
+-// socket extensions with the net package using net.FileConn/net.FileListener.
+-//
+-// Note that the creation of net.Conn and net.Listener values for TCP sockets
+-// has an end-to-end test in src/internal/runtime/wasitest, here we are only
+-// verifying the code paths specific to UDP, and error handling for invalid use
+-// of the functions.
+-
+-func TestWasip1FileConnNet(t *testing.T) {
+-	tests := []struct {
+-		filetype syscall.Filetype
+-		network  string
+-		error    error
+-	}{
+-		{syscall.FILETYPE_SOCKET_STREAM, "tcp", nil},
+-		{syscall.FILETYPE_SOCKET_DGRAM, "udp", nil},
+-		{syscall.FILETYPE_BLOCK_DEVICE, "", syscall.ENOTSOCK},
+-		{syscall.FILETYPE_CHARACTER_DEVICE, "", syscall.ENOTSOCK},
+-		{syscall.FILETYPE_DIRECTORY, "", syscall.ENOTSOCK},
+-		{syscall.FILETYPE_REGULAR_FILE, "", syscall.ENOTSOCK},
+-		{syscall.FILETYPE_SYMBOLIC_LINK, "", syscall.ENOTSOCK},
+-		{syscall.FILETYPE_UNKNOWN, "", syscall.ENOTSOCK},
+-	}
+-	for _, test := range tests {
+-		net, err := fileConnNet(test.filetype)
+-		if net != test.network {
+-			t.Errorf("fileConnNet: network mismatch: want=%q got=%q", test.network, net)
+-		}
+-		if err != test.error {
+-			t.Errorf("fileConnNet: error mismatch: want=%v got=%v", test.error, err)
+-		}
+-	}
+-}
+-
+-func TestWasip1FileListenNet(t *testing.T) {
+-	tests := []struct {
+-		filetype syscall.Filetype
+-		network  string
+-		error    error
+-	}{
+-		{syscall.FILETYPE_SOCKET_STREAM, "tcp", nil},
+-		{syscall.FILETYPE_SOCKET_DGRAM, "", syscall.EOPNOTSUPP},
+-		{syscall.FILETYPE_BLOCK_DEVICE, "", syscall.ENOTSOCK},
+-		{syscall.FILETYPE_CHARACTER_DEVICE, "", syscall.ENOTSOCK},
+-		{syscall.FILETYPE_DIRECTORY, "", syscall.ENOTSOCK},
+-		{syscall.FILETYPE_REGULAR_FILE, "", syscall.ENOTSOCK},
+-		{syscall.FILETYPE_SYMBOLIC_LINK, "", syscall.ENOTSOCK},
+-		{syscall.FILETYPE_UNKNOWN, "", syscall.ENOTSOCK},
+-	}
+-	for _, test := range tests {
+-		net, err := fileListenNet(test.filetype)
+-		if net != test.network {
+-			t.Errorf("fileListenNet: network mismatch: want=%q got=%q", test.network, net)
+-		}
+-		if err != test.error {
+-			t.Errorf("fileListenNet: error mismatch: want=%v got=%v", test.error, err)
+-		}
+-	}
+-}
+-
+-func TestWasip1NewFileListener(t *testing.T) {
+-	if l, ok := newFileListener(newFD("tcp", -1)).(*TCPListener); !ok {
+-		t.Errorf("newFileListener: tcp listener type mismatch: %T", l)
+-	} else {
+-		testIsTCPAddr(t, "Addr", l.Addr())
+-	}
+-}
+-
+-func TestWasip1NewFileConn(t *testing.T) {
+-	if c, ok := newFileConn(newFD("tcp", -1)).(*TCPConn); !ok {
+-		t.Errorf("newFileConn: tcp conn type mismatch: %T", c)
+-	} else {
+-		testIsTCPAddr(t, "LocalAddr", c.LocalAddr())
+-		testIsTCPAddr(t, "RemoteAddr", c.RemoteAddr())
+-	}
+-	if c, ok := newFileConn(newFD("udp", -1)).(*UDPConn); !ok {
+-		t.Errorf("newFileConn: udp conn type mismatch: %T", c)
+-	} else {
+-		testIsUDPAddr(t, "LocalAddr", c.LocalAddr())
+-		testIsUDPAddr(t, "RemoteAddr", c.RemoteAddr())
+-	}
+-}
+-
+-func testIsTCPAddr(t *testing.T, method string, addr Addr) {
+-	if _, ok := addr.(*TCPAddr); !ok {
+-		t.Errorf("%s: returned address is not a *TCPAddr: %T", method, addr)
+-	}
+-}
+-
+-func testIsUDPAddr(t *testing.T, method string, addr Addr) {
+-	if _, ok := addr.(*UDPAddr); !ok {
+-		t.Errorf("%s: returned address is not a *UDPAddr: %T", method, addr)
+-	}
+-}
+diff --git a/src/net/ipsock_test.go b/src/net/ipsock_test.go
+index 6773c4f2..1cfd1d79 100644
+--- a/src/net/ipsock_test.go
++++ b/src/net/ipsock_test.go
+@@ -283,7 +283,7 @@ func TestAddrListPartition(t *testing.T) {
+ }
+ 
+ func TestListenIPv6WildcardAddr(t *testing.T) {
+-	if runtime.GOOS == "js" || runtime.GOOS == "wasip1" {
++	if runtime.GOOS == "js" {
+ 		t.Skip("fake networking does not implement [::] wildcard address assertions")
+ 	}
+ 	if !supportsIPv6() {
+diff --git a/src/net/main_unix_test.go b/src/net/main_unix_test.go
+index 49d15b96..e1b1ccff 100644
+--- a/src/net/main_unix_test.go
++++ b/src/net/main_unix_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package net
+ 
+diff --git a/src/net/main_wasm_test.go b/src/net/main_wasm_test.go
+index 2dcfdabb..442290ca 100644
+--- a/src/net/main_wasm_test.go
++++ b/src/net/main_wasm_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build wasip1 || js
++//go:build js
+ 
+ package net
+ 
+diff --git a/src/net/platform_test.go b/src/net/platform_test.go
+index f8317104..a050b11f 100644
+--- a/src/net/platform_test.go
++++ b/src/net/platform_test.go
+@@ -61,7 +61,7 @@ func testableAddress(network, address string) bool {
+ 	switch net, _, _ := strings.Cut(network, ":"); net {
+ 	case "unix", "unixgram", "unixpacket":
+ 		// Abstract unix domain sockets, a Linux-ism.
+-		if address[0] == '@' && runtime.GOOS != "linux" {
++		if address[0] == '@' && runtime.GOOS != "linux" && runtime.GOOS != "wasip1" {
+ 			return false
+ 		}
+ 	}
+@@ -148,7 +148,7 @@ func condFatalf(t *testing.T, network string, format string, args ...any) {
+ 	// A few APIs like File and Read/WriteMsg{UDP,IP} are not
+ 	// fully implemented yet on Plan 9 and Windows.
+ 	switch runtime.GOOS {
+-	case "windows", "js", "wasip1":
++	case "windows", "js":
+ 		if network == "file+net" {
+ 			t.Logf(format, args...)
+ 			return
+diff --git a/src/net/rawconn_stub_test.go b/src/net/rawconn_stub_test.go
+index 6d54f2df..f688eef9 100644
+--- a/src/net/rawconn_stub_test.go
++++ b/src/net/rawconn_stub_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build js || plan9 || wasip1
++//go:build js || plan9
+ 
+ package net
+ 
+diff --git a/src/net/rawconn_test.go b/src/net/rawconn_test.go
+index 70b16c41..9170d7e0 100644
+--- a/src/net/rawconn_test.go
++++ b/src/net/rawconn_test.go
+@@ -13,7 +13,7 @@ import (
+ 
+ func TestRawConnReadWrite(t *testing.T) {
+ 	switch runtime.GOOS {
+-	case "plan9", "js", "wasip1":
++	case "plan9", "js":
+ 		t.Skipf("not supported on %s", runtime.GOOS)
+ 	}
+ 
+@@ -167,7 +167,7 @@ func TestRawConnReadWrite(t *testing.T) {
+ 
+ func TestRawConnControl(t *testing.T) {
+ 	switch runtime.GOOS {
+-	case "plan9", "js", "wasip1":
++	case "plan9", "js":
+ 		t.Skipf("not supported on %s", runtime.GOOS)
+ 	}
+ 
+diff --git a/src/net/rawconn_unix_test.go b/src/net/rawconn_unix_test.go
+index f11119ed..256420c1 100644
+--- a/src/net/rawconn_unix_test.go
++++ b/src/net/rawconn_unix_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package net
+ 
+diff --git a/src/net/sendfile_test.go b/src/net/sendfile_test.go
+index 60e22bde..4825d6ae 100644
+--- a/src/net/sendfile_test.go
++++ b/src/net/sendfile_test.go
+@@ -306,7 +306,7 @@ func TestSendfileSeeked(t *testing.T) {
+ // Test that sendfile doesn't put a pipe into blocking mode.
+ func TestSendfilePipe(t *testing.T) {
+ 	switch runtime.GOOS {
+-	case "plan9", "windows", "js", "wasip1":
++	case "plan9", "windows", "js":
+ 		// These systems don't support deadlines on pipes.
+ 		t.Skipf("skipping on %s", runtime.GOOS)
+ 	}
+diff --git a/src/net/sendfile_unix_test.go b/src/net/sendfile_unix_test.go
+index 79fb23b3..05272f4c 100644
+--- a/src/net/sendfile_unix_test.go
++++ b/src/net/sendfile_unix_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package net
+ 
+diff --git a/src/net/tcpsock_test.go b/src/net/tcpsock_test.go
+index 085989c7..6ee45108 100644
+--- a/src/net/tcpsock_test.go
++++ b/src/net/tcpsock_test.go
+@@ -674,7 +674,7 @@ func TestTCPBig(t *testing.T) {
+ 
+ func TestCopyPipeIntoTCP(t *testing.T) {
+ 	switch runtime.GOOS {
+-	case "js", "wasip1":
++	case "js":
+ 		t.Skipf("skipping: os.Pipe not supported on %s", runtime.GOOS)
+ 	}
+ 
+diff --git a/src/net/unixsock_test.go b/src/net/unixsock_test.go
+index 9c2d3091..d455cb4d 100644
+--- a/src/net/unixsock_test.go
++++ b/src/net/unixsock_test.go
+@@ -24,7 +24,7 @@ func TestReadUnixgramWithUnnamedSocket(t *testing.T) {
+ 		t.Skip("unixgram test")
+ 	}
+ 	switch runtime.GOOS {
+-	case "js", "wasip1":
++	case "js":
+ 		t.Skipf("skipping: syscall.Socket not implemented on %s", runtime.GOOS)
+ 	}
+ 	if runtime.GOOS == "openbsd" {
+@@ -364,7 +364,7 @@ func TestUnixUnlink(t *testing.T) {
+ 		t.Skip("unix test")
+ 	}
+ 	switch runtime.GOOS {
+-	case "js", "wasip1":
++	case "js":
+ 		t.Skipf("skipping: %s does not support Unlink", runtime.GOOS)
+ 	}
+ 
+diff --git a/src/os/env_unix_test.go b/src/os/env_unix_test.go
+index 4609fc3b..a60d80e2 100644
+--- a/src/os/env_unix_test.go
++++ b/src/os/env_unix_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package os_test
+ 
+diff --git a/src/os/exec/exec_other_test.go b/src/os/exec/exec_other_test.go
+index 64c819c2..b266a214 100644
+--- a/src/os/exec/exec_other_test.go
++++ b/src/os/exec/exec_other_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build !unix && !windows
++//go:build !unix && !windows && !wasip1
+ 
+ package exec_test
+ 
+diff --git a/src/os/exec/exec_posix_test.go b/src/os/exec/exec_posix_test.go
+index 0711fac9..63c68493 100644
+--- a/src/os/exec/exec_posix_test.go
++++ b/src/os/exec/exec_posix_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package exec_test
+ 
+diff --git a/src/os/exec/exec_unix_test.go b/src/os/exec/exec_unix_test.go
+index d26c93aa..c5daacce 100644
+--- a/src/os/exec/exec_unix_test.go
++++ b/src/os/exec/exec_unix_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package exec_test
+ 
+diff --git a/src/os/exec/lp_unix_test.go b/src/os/exec/lp_unix_test.go
+index ea7ec11c..0df30249 100644
+--- a/src/os/exec/lp_unix_test.go
++++ b/src/os/exec/lp_unix_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package exec_test
+ 
+diff --git a/src/os/exec_test.go b/src/os/exec_test.go
+index 07a06ec0..16be6918 100644
+--- a/src/os/exec_test.go
++++ b/src/os/exec_test.go
+@@ -18,7 +18,7 @@ func TestProcessLiteral(t *testing.T) {
+ 	if runtime.GOOS == "windows" {
+ 		t.Skip("Process literals do not work on Windows. FindProcess/etc must initialize the process handle")
+ 	}
+-	if runtime.GOARCH == "wasm" {
++	if runtime.GOOS == "js" {
+ 		t.Skip("Signals send + notify not fully supported om wasm port")
+ 	}
+ 
+diff --git a/src/os/exec_unix_test.go b/src/os/exec_unix_test.go
+index 960f5d82..9a9783fe 100644
+--- a/src/os/exec_unix_test.go
++++ b/src/os/exec_unix_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package os_test
+ 
+diff --git a/src/os/getwd_unix_test.go b/src/os/getwd_unix_test.go
+index de33f156..ee553873 100644
+--- a/src/os/getwd_unix_test.go
++++ b/src/os/getwd_unix_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package os_test
+ 
+diff --git a/src/os/os_test.go b/src/os/os_test.go
+index 62c85443..de2d18d6 100644
+--- a/src/os/os_test.go
++++ b/src/os/os_test.go
+@@ -1271,10 +1271,6 @@ func checkMode(t *testing.T, path string, mode FileMode) {
+ }
+ 
+ func TestChmod(t *testing.T) {
+-	// Chmod is not supported on wasip1.
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("Chmod is not supported on " + runtime.GOOS)
+-	}
+ 	t.Parallel()
+ 
+ 	f := newFile(t)
+@@ -1835,7 +1831,7 @@ func TestSeek(t *testing.T) {
+ 
+ func TestSeekError(t *testing.T) {
+ 	switch runtime.GOOS {
+-	case "js", "plan9", "wasip1":
++	case "js", "plan9":
+ 		t.Skipf("skipping test on %v", runtime.GOOS)
+ 	}
+ 	t.Parallel()
+@@ -2288,8 +2284,6 @@ func TestFilePermissions(t *testing.T) {
+ 				if test.mode&0444 == 0 {
+ 					t.Skip("write-only files not supported on " + runtime.GOOS)
+ 				}
+-			case "wasip1":
+-				t.Skip("file permissions not supported on " + runtime.GOOS)
+ 			}
+ 			testMaybeRooted(t, func(t *testing.T, r *Root) {
+ 				const filename = "f"
+@@ -2573,9 +2567,6 @@ func TestLargeWriteToConsole(t *testing.T) {
+ }
+ 
+ func TestStatDirModeExec(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("Chmod is not supported on " + runtime.GOOS)
+-	}
+ 	t.Parallel()
+ 
+ 	const mode = 0111
+@@ -2760,7 +2751,7 @@ func TestLongPath(t *testing.T) {
+ 					if dir.Size() != filesize || filesize != wantSize {
+ 						t.Errorf("Size(%q) is %d, len(ReadFile()) is %d, want %d", path, dir.Size(), filesize, wantSize)
+ 					}
+-					if runtime.GOOS != "wasip1" { // Chmod is not supported on wasip1
++					{
+ 						err = Chmod(path, dir.Mode())
+ 						if err != nil {
+ 							t.Fatalf("Chmod(%q) failed: %v", path, err)
+@@ -2955,8 +2946,6 @@ func TestPipeThreads(t *testing.T) {
+ 		t.Skip("skipping on Plan 9; does not support runtime poller")
+ 	case "js":
+ 		t.Skip("skipping on js; no support for os.Pipe")
+-	case "wasip1":
+-		t.Skip("skipping on wasip1; no support for os.Pipe")
+ 	}
+ 
+ 	threads := 100
+@@ -3544,8 +3533,8 @@ func TestFileIOCloseRace(t *testing.T) {
+ 
+ // Test that it's OK to have parallel I/O and Close on a pipe.
+ func TestPipeIOCloseRace(t *testing.T) {
+-	// Skip on wasm, which doesn't have pipes.
+-	if runtime.GOOS == "js" || runtime.GOOS == "wasip1" {
++	// Skip on js, which doesn't have pipes.
++	if runtime.GOOS == "js" {
+ 		t.Skipf("skipping on %s: no pipes", runtime.GOOS)
+ 	}
+ 	t.Parallel()
+@@ -3622,8 +3611,8 @@ func TestPipeIOCloseRace(t *testing.T) {
+ 
+ // Test that it's OK to call Close concurrently on a pipe.
+ func TestPipeCloseRace(t *testing.T) {
+-	// Skip on wasm, which doesn't have pipes.
+-	if runtime.GOOS == "js" || runtime.GOOS == "wasip1" {
++	// Skip on js, which doesn't have pipes.
++	if runtime.GOOS == "js" {
+ 		t.Skipf("skipping on %s: no pipes", runtime.GOOS)
+ 	}
+ 	t.Parallel()
+diff --git a/src/os/os_unix_test.go b/src/os/os_unix_test.go
+index 6b55e094..c651b4a2 100644
+--- a/src/os/os_unix_test.go
++++ b/src/os/os_unix_test.go
+@@ -40,9 +40,6 @@ func checkUidGid(t *testing.T, path string, uid, gid int) {
+ }
+ 
+ func TestChown(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("file ownership not supported on " + runtime.GOOS)
+-	}
+ 	t.Parallel()
+ 
+ 	f := newFile(t)
+@@ -88,9 +85,6 @@ func TestChown(t *testing.T) {
+ }
+ 
+ func TestFileChown(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("file ownership not supported on " + runtime.GOOS)
+-	}
+ 	t.Parallel()
+ 
+ 	f := newFile(t)
+@@ -228,9 +222,6 @@ func TestReaddirRemoveRace(t *testing.T) {
+ 
+ // Issue 23120: respect umask when doing Mkdir with the sticky bit
+ func TestMkdirStickyUmask(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("file permissions not supported on " + runtime.GOOS)
+-	}
+ 	// Issue #69788: This test temporarily changes the umask for testing purposes,
+ 	// so it shouldn't be run in parallel with other test cases
+ 	// to avoid other tests (e.g., TestCopyFS) creating files with an unintended umask.
+@@ -272,7 +263,7 @@ func TestMkdirStickyUmask(t *testing.T) {
+ 
+ // See also issues: 22939, 24331
+ func newFileTest(t *testing.T, blocking bool) {
+-	if runtime.GOOS == "js" || runtime.GOOS == "wasip1" {
++	if runtime.GOOS == "js" {
+ 		t.Skipf("syscall.Pipe is not available on %s.", runtime.GOOS)
+ 	}
+ 
+diff --git a/src/os/pipe_test.go b/src/os/pipe_test.go
+index ccae6f61..be798897 100644
+--- a/src/os/pipe_test.go
++++ b/src/os/pipe_test.go
+@@ -4,7 +4,7 @@
+ 
+ // Test broken pipes on Unix systems.
+ //
+-//go:build !plan9 && !js && !wasip1
++//go:build !plan9 && !js
+ 
+ package os_test
+ 
+@@ -240,6 +240,10 @@ func TestReadNonblockingFd(t *testing.T) {
+ 	switch runtime.GOOS {
+ 	case "windows":
+ 		t.Skip("Windows doesn't support SetNonblock")
++	case "wasip1":
++		// collaboCore: stdin is in the poller from the start (a program has one thread, which
++		// a blocking read would stop), so a read waits for it instead of returning EAGAIN.
++		t.Skip("stdin is always pollable on wasip1")
+ 	}
+ 	if os.Getenv("GO_WANT_READ_NONBLOCKING_FD") == "1" {
+ 		fd := syscallDescriptor(os.Stdin.Fd())
+diff --git a/src/os/rawconn_test.go b/src/os/rawconn_test.go
+index 8aae7ae6..62b99f87 100644
+--- a/src/os/rawconn_test.go
++++ b/src/os/rawconn_test.go
+@@ -4,7 +4,7 @@
+ 
+ // Test use of raw connections.
+ //
+-//go:build !plan9 && !js && !wasip1
++//go:build !plan9 && !js
+ 
+ package os_test
+ 
+diff --git a/src/os/read_test.go b/src/os/read_test.go
+index 50f0788b..10cd034d 100644
+--- a/src/os/read_test.go
++++ b/src/os/read_test.go
+@@ -74,9 +74,6 @@ func TestReadOnlyWriteFile(t *testing.T) {
+ 	if Getuid() == 0 {
+ 		t.Skipf("Root can write to read-only files anyway, so skip the read-only test.")
+ 	}
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("no support for file permissions on " + runtime.GOOS)
+-	}
+ 	t.Parallel()
+ 
+ 	// We don't want to use CreateTemp directly, since that opens a file for us as 0600.
+diff --git a/src/os/removeall_test.go b/src/os/removeall_test.go
+index cef6e6e1..ed5f9ee3 100644
+--- a/src/os/removeall_test.go
++++ b/src/os/removeall_test.go
+@@ -80,8 +80,8 @@ func TestRemoveAll(t *testing.T) {
+ 		t.Fatalf("Lstat %q succeeded after RemoveAll (third)", path)
+ 	}
+ 
+-	// Chmod is not supported under Windows or wasip1 and test fails as root.
+-	if runtime.GOOS != "windows" && runtime.GOOS != "wasip1" && Getuid() != 0 {
++	// Chmod is not supported under Windows and test fails as root.
++	if runtime.GOOS != "windows" && Getuid() != 0 {
+ 		// Make directory with file and subdirectory and trigger error.
+ 		if err = MkdirAll(dpath, 0777); err != nil {
+ 			t.Fatalf("MkdirAll %q: %s", dpath, err)
+@@ -154,7 +154,7 @@ func TestRemoveAllLarge(t *testing.T) {
+ 
+ func TestRemoveAllLongPath(t *testing.T) {
+ 	switch runtime.GOOS {
+-	case "aix", "darwin", "ios", "dragonfly", "freebsd", "linux", "netbsd", "openbsd", "illumos", "solaris":
++	case "aix", "darwin", "ios", "dragonfly", "freebsd", "linux", "netbsd", "openbsd", "illumos", "solaris", "wasip1":
+ 		break
+ 	default:
+ 		t.Skip("skipping for not implemented platforms")
+@@ -381,12 +381,9 @@ func TestRemoveAllWithMoreErrorThanReqSize(t *testing.T) {
+ 		return
+ 	}
+ 	if err == nil {
+-		if runtime.GOOS == "windows" || runtime.GOOS == "wasip1" {
++		if runtime.GOOS == "windows" {
+ 			// Marking a directory as read-only in Windows does not prevent the RemoveAll
+ 			// from creating or removing files within it.
+-			//
+-			// For wasip1, there is no support for file permissions so we cannot prevent
+-			// RemoveAll from removing the files.
+ 			return
+ 		}
+ 		t.Fatal("RemoveAll(<read-only directory>) = nil; want error")
+@@ -510,7 +507,7 @@ func TestRemoveAllSymlinkRemovalFailure(t *testing.T) {
+ func testRequiresPermissions(t *testing.T) {
+ 	t.Helper()
+ 	switch runtime.GOOS {
+-	case "js", "wasip1", "windows":
++	case "js", "windows":
+ 		t.Skipf("skipping test: %s does not support chmod", runtime.GOOS)
+ 	}
+ 	if Getuid() == 0 {
+diff --git a/src/os/root_test.go b/src/os/root_test.go
+index 353218a0..29c7c3a2 100644
+--- a/src/os/root_test.go
++++ b/src/os/root_test.go
+@@ -65,9 +65,6 @@ func makefs(t *testing.T, fs []string) string {
+ 		ent = strings.ReplaceAll(ent, "$ABS", root)
+ 		base, link, isLink := strings.Cut(ent, " => ")
+ 		if isLink {
+-			if runtime.GOOS == "wasip1" && path.IsAbs(link) {
+-				t.Skip("absolute link targets not supported on " + runtime.GOOS)
+-			}
+ 			if runtime.GOOS == "plan9" {
+ 				t.Skip("symlinks not supported on " + runtime.GOOS)
+ 			}
+@@ -460,9 +457,6 @@ func TestRootCreate(t *testing.T) {
+ }
+ 
+ func TestRootChmod(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("Chmod not supported on " + runtime.GOOS)
+-	}
+ 	for _, test := range rootTestCases {
+ 		test.run(t, func(t *testing.T, target string, root *os.Root) {
+ 			if target != "" {
+@@ -1159,8 +1153,9 @@ var rootConsistencyTestCases = []rootConsistencyTest{{
+ 	},
+ 	open: "link/",
+ 	check: func(t *testing.T) {
+-		if runtime.GOOS == "linux" && strings.HasPrefix(t.Name(), "TestRootConsistencyRename/") {
++		if (runtime.GOOS == "linux" || runtime.GOOS == "wasip1") && strings.HasPrefix(t.Name(), "TestRootConsistencyRename/") {
+ 			// Linux does not resolve "symlink" in rename("symlink/", "target").
++			// (wasip1: collaboCore's guest is Linux.)
+ 			t.Skip("known inconsistency on linux")
+ 		}
+ 		if strings.HasPrefix(t.Name(), "TestRootConsistencyRemoveAll/") {
+@@ -1284,13 +1279,6 @@ func tempDirWithUnixSocket(t *testing.T, name string) string {
+ }
+ 
+ func (test rootConsistencyTest) run(t *testing.T, f func(t *testing.T, path string, r *os.Root) (string, error)) {
+-	if runtime.GOOS == "wasip1" {
+-		// On wasip, non-Root functions clean paths before opening them,
+-		// resulting in inconsistent behavior.
+-		// https://go.dev/issue/69509
+-		t.Skip("#69509: inconsistent results on wasip1")
+-	}
+-
+ 	t.Run(test.name, func(t *testing.T) {
+ 		if test.check != nil {
+ 			test.check(t)
+@@ -1402,9 +1390,6 @@ func TestRootConsistencyCreate(t *testing.T) {
+ }
+ 
+ func TestRootConsistencyChmod(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("Chmod not supported on " + runtime.GOOS)
+-	}
+ 	for _, test := range rootConsistencyTestCases {
+ 		test.run(t, func(t *testing.T, path string, r *os.Root) (string, error) {
+ 			chmod := os.Chmod
+@@ -2011,7 +1996,7 @@ func TestRootName(t *testing.T) {
+ // TestRootNoLstat verifies that we do not use lstat (possibly escaping the root)
+ // when reading directories in a Root.
+ func TestRootNoLstat(t *testing.T) {
+-	if runtime.GOARCH == "wasm" {
++	if runtime.GOOS == "js" {
+ 		t.Skip("wasm lacks fstatat")
+ 	}
+ 
+@@ -2265,7 +2250,7 @@ func runRootMultiTestDescs(t *testing.T, source, target testFileDesc, f func(*te
+ 		}
+ 	}
+ 
+-	if runtime.GOOS == "wasip1" || runtime.GOOS == "js" {
++	if runtime.GOOS == "js" {
+ 		// WASI runtimes don't have any consistent behavior for handling paths with
+ 		// a trailing /, so skip consistency tests for these paths.
+ 		if rootTest.source.anySlashSuffix() || rootTest.target.anySlashSuffix() {
+@@ -2757,9 +2742,6 @@ func (desc testFileDesc) create(t *testing.T, dir, base, token string) (fi os.Fi
+ 			t.Skip("symlinks not supported on " + runtime.GOOS)
+ 		}
+ 		linktarget := desc.target.ref.path(dir, "s_"+base)
+-		if runtime.GOOS == "wasip1" && filepath.IsAbs(linktarget) {
+-			t.Skip("absolute link targets not supported on " + runtime.GOOS)
+-		}
+ 		fi = desc.target.create(t, dir, "s_"+base, token)
+ 		if err := os.Symlink(linktarget, path); err != nil {
+ 			t.Fatal(err)
+@@ -2929,9 +2911,6 @@ func TestRootMultiOpen(t *testing.T) {
+ }
+ 
+ func TestRootMultiChmod(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("Chmod not supported on " + runtime.GOOS)
+-	}
+ 	runRootMultiTest(t, func(t *testing.T, test *rootMultiTest) (string, error) {
+ 		var (
+ 			chmod = os.Chmod
+@@ -3043,14 +3022,6 @@ func TestRootMultiCreate(t *testing.T) {
+ }
+ 
+ func TestRootMultiLink(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		switch os.Getenv("GOWASIRUNTIME") {
+-		case "", "wasmtime":
+-			// This test fails when run with wasmtime, because os.RemoveAll fails
+-			// to remove the test tempdir.
+-			t.Skip("test seems to tickle a wasmtime bug")
+-		}
+-	}
+ 	testenv.MustHaveLink(t)
+ 	runRootMultiTest2(t, func(t *testing.T, test *rootMultiTest) (string, error) {
+ 		var (
+@@ -3228,14 +3199,6 @@ func testRootMultiMkdirAll(t *testing.T, test *rootMultiTest, targetPath string)
+ }
+ 
+ func TestRootMultiRename(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		switch os.Getenv("GOWASIRUNTIME") {
+-		case "", "wasmtime":
+-			// This test fails when run with wasmtime, because os.RemoveAll fails
+-			// to remove the test tempdir.
+-			t.Skip("test seems to tickle a wasmtime bug")
+-		}
+-	}
+ 	runRootMultiTest2(t, func(t *testing.T, test *rootMultiTest) (string, error) {
+ 		var (
+ 			rename = os.Rename
+@@ -3292,7 +3255,7 @@ func TestRootMultiRename(t *testing.T) {
+ 			// TODO: check that the file is in its new location
+ 		}
+ 
+-		if runtime.GOOS == "linux" && (test.source.slashSuffix() || test.target.slashSuffix()) {
++		if (runtime.GOOS == "linux" || runtime.GOOS == "wasip1") && (test.source.slashSuffix() || test.target.slashSuffix()) {
+ 			return "", errSkipRootConsistencyCheck
+ 		}
+ 
+@@ -3390,7 +3353,7 @@ func TestRootMultiRemove(t *testing.T) {
+ 		case test.target.kind == testFileAbsent:
+ 			test.wantError(t, gotErr, errAny)
+ 		case test.target.anySlashSuffix():
+-			if runtime.GOOS == "linux" {
++			if runtime.GOOS == "linux" || runtime.GOOS == "wasip1" {
+ 				// Linux treats rmdir("symlink/") as an error when
+ 				// "symlink" is a symlink to a directory.
+ 				// Root.Remove prefers the POSIX interpretation
+diff --git a/src/os/root_unix_test.go b/src/os/root_unix_test.go
+index 9790a131..0ccce586 100644
+--- a/src/os/root_unix_test.go
++++ b/src/os/root_unix_test.go
+@@ -10,16 +10,11 @@ import (
+ 	"fmt"
+ 	"os"
+ 	"path/filepath"
+-	"runtime"
+ 	"syscall"
+ 	"testing"
+ )
+ 
+ func TestRootChown(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("Chown not supported on " + runtime.GOOS)
+-	}
+-
+ 	// Look up the current default uid/gid.
+ 	f := newFile(t)
+ 	dir, err := f.Stat()
+@@ -52,10 +47,6 @@ func TestRootChown(t *testing.T) {
+ }
+ 
+ func TestRootLchown(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("Lchown not supported on " + runtime.GOOS)
+-	}
+-
+ 	// Look up the current default uid/gid.
+ 	f := newFile(t)
+ 	dir, err := f.Stat()
+@@ -91,9 +82,6 @@ func TestRootLchown(t *testing.T) {
+ }
+ 
+ func TestRootConsistencyChown(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("Chown not supported on " + runtime.GOOS)
+-	}
+ 	groups, err := os.Getgroups()
+ 	if err != nil {
+ 		t.Fatal(err)
+@@ -127,9 +115,6 @@ func TestRootConsistencyChown(t *testing.T) {
+ }
+ 
+ func TestRootConsistencyLchown(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("Lchown not supported on " + runtime.GOOS)
+-	}
+ 	groups, err := os.Getgroups()
+ 	if err != nil {
+ 		t.Fatal(err)
+diff --git a/src/os/signal/signal_test.go b/src/os/signal/signal_test.go
+index 693e40c9..05420331 100644
+--- a/src/os/signal/signal_test.go
++++ b/src/os/signal/signal_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package signal
+ 
+diff --git a/src/os/timeout_test.go b/src/os/timeout_test.go
+index a8a38d24..bd853867 100644
+--- a/src/os/timeout_test.go
++++ b/src/os/timeout_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build !js && !plan9 && !wasip1
++//go:build !js && !plan9
+ 
+ package os_test
+ 
+@@ -19,8 +19,8 @@ import (
+ 
+ func TestNonpollableDeadline(t *testing.T) {
+ 	// On BSD systems regular files seem to be pollable,
+-	// so just run this test on Linux and Windows.
+-	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
++	// so just run this test on Linux (collaboCore's wasip1 too) and Windows.
++	if runtime.GOOS != "linux" && runtime.GOOS != "wasip1" && runtime.GOOS != "windows" {
+ 		t.Skipf("skipping on %s", runtime.GOOS)
+ 	}
+ 	t.Parallel()
+diff --git a/src/os/timeout_unix_test.go b/src/os/timeout_unix_test.go
+index bc8fd4a5..6031e3c4 100644
+--- a/src/os/timeout_unix_test.go
++++ b/src/os/timeout_unix_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build !js && !plan9 && !wasip1 && !windows
++//go:build !js && !plan9 && !windows
+ 
+ package os_test
+ 
+diff --git a/src/path/filepath/path_test.go b/src/path/filepath/path_test.go
+index 281edfe9..622758f5 100644
+--- a/src/path/filepath/path_test.go
++++ b/src/path/filepath/path_test.go
+@@ -651,8 +651,7 @@ func testWalk(t *testing.T, walk func(string, fs.WalkDirFunc) error, errVisit in
+ 		// Test permission errors. Only possible if we're not root
+ 		// and only on some file systems (AFS, FAT).  To avoid errors during
+ 		// all.bash on those file systems, skip during go test -short.
+-		// Chmod is not supported on wasip1.
+-		if runtime.GOOS == "windows" || runtime.GOOS == "wasip1" {
++		if runtime.GOOS == "windows" {
+ 			t.Skip("skipping on " + runtime.GOOS)
+ 		}
+ 		if os.Getuid() == 0 {
+diff --git a/src/syscall/dirent_test.go b/src/syscall/dirent_test.go
+index 173ccc3e..6bed9074 100644
+--- a/src/syscall/dirent_test.go
++++ b/src/syscall/dirent_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package syscall_test
+ 
+diff --git a/src/syscall/exec_unix_test.go b/src/syscall/exec_unix_test.go
+index 3a95356c..dfbbe706 100644
+--- a/src/syscall/exec_unix_test.go
++++ b/src/syscall/exec_unix_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package syscall_test
+ 
+diff --git a/src/syscall/export_rlimit_test.go b/src/syscall/export_rlimit_test.go
+index f584ac41..1a2fc277 100644
+--- a/src/syscall/export_rlimit_test.go
++++ b/src/syscall/export_rlimit_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package syscall
+ 
+diff --git a/src/syscall/export_wasip1_test.go b/src/syscall/export_wasip1_test.go
+index aa53d26e..1fc63668 100644
+--- a/src/syscall/export_wasip1_test.go
++++ b/src/syscall/export_wasip1_test.go
+@@ -1,11 +1,23 @@
+-// Copyright 2023 The Go Authors. All rights reserved.
++// Copyright 2026 The collaboCore authors. All rights reserved.
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build wasip1
+-
+ package syscall
+ 
+-func JoinPath(dir, file string) string {
+-	return joinPath(dir, file)
++import "unsafe"
++
++const (
++	_TIOCGPGRP = 0x540f
++)
++
++func Tcgetpgrp(fd int) (pgid int32, err error) {
++	if _, err := sys3(SYS_IOCTL, uintptr(fd), _TIOCGPGRP, uintptr(unsafe.Pointer(&pgid))); err != nil {
++		return -1, err
++	}
++	return pgid, nil
++}
++
++func Tcsetpgrp(fd int, pgid int32) (err error) {
++	_, err = sys3(SYS_IOCTL, uintptr(fd), _TIOCSPGRP, uintptr(unsafe.Pointer(&pgid)))
++	return err
+ }
+diff --git a/src/syscall/fs_wasip1_test.go b/src/syscall/fs_wasip1_test.go
+deleted file mode 100644
+index 10fb56e5..00000000
+--- a/src/syscall/fs_wasip1_test.go
++++ /dev/null
+@@ -1,86 +0,0 @@
+-// Copyright 2023 The Go Authors. All rights reserved.
+-// Use of this source code is governed by a BSD-style
+-// license that can be found in the LICENSE file.
+-
+-//go:build wasip1
+-
+-package syscall_test
+-
+-import (
+-	"syscall"
+-	"testing"
+-	"unsafe"
+-)
+-
+-var joinPathTests = [...]struct {
+-	dir, file, path string
+-}{
+-	0:  {".", ".", "."},
+-	1:  {"./", "./", "./"},
+-	2:  {"././././", ".", "."},
+-	3:  {".", "./././", "./"},
+-	4:  {".", "a", "a"},
+-	5:  {".", "a/b", "a/b"},
+-	6:  {".", "..", ".."},
+-	7:  {".", "../", "../"},
+-	8:  {".", "../../", "../../"},
+-	9:  {".", "../..", "../.."},
+-	10: {".", "../..//..///", "../../../"},
+-	11: {"/", "/", "/"},
+-	12: {"/", "a", "/a"},
+-	13: {"/", "a/b", "/a/b"},
+-	14: {"/a", "b", "/a/b"},
+-	15: {"/", ".", "/"},
+-	16: {"/", "..", "/"},
+-	17: {"/", "../../", "/"},
+-	18: {"/", "/../a/b/c", "/a/b/c"},
+-	19: {"/", "/../a/b/c", "/a/b/c"},
+-	20: {"/", "./hello/world", "/hello/world"},
+-	21: {"/a", "../", "/"},
+-	22: {"/a/b/c", "..", "/a/b"},
+-	23: {"/a/b/c", "..///..///", "/a/"},
+-	24: {"/a/b/c", "..///..///..", "/"},
+-	25: {"/a/b/c", "..///..///..///..", "/"},
+-	26: {"/a/b/c", "..///..///..///..///..", "/"},
+-	27: {"/a/b/c/", "/d/e/f/", "/a/b/c/d/e/f/"},
+-	28: {"a/b/c/", ".", "a/b/c"},
+-	29: {"a/b/c/", "./d", "a/b/c/d"},
+-	30: {"a/b/c/", "./d/", "a/b/c/d/"},
+-	31: {"a/b/", "./c/d/", "a/b/c/d/"},
+-	32: {"../", "..", "../.."},
+-	33: {"a/b/c/d", "e/../..", "a/b/c"},
+-	34: {"a/b/c/d", "./e/../..", "a/b/c"},
+-	35: {"a/b/c/d", "./e/..//../../f/g//", "a/b/f/g/"},
+-	36: {"../../../", "a/../../b/c", "../../b/c"},
+-	37: {"/a/b/c", "/.././/hey!", "/a/b/hey!"},
+-}
+-
+-func TestJoinPath(t *testing.T) {
+-	for _, test := range joinPathTests {
+-		t.Run("", func(t *testing.T) {
+-			path := syscall.JoinPath(test.dir, test.file)
+-			if path != test.path {
+-				t.Errorf("join(%q,%q): want=%q got=%q", test.dir, test.file, test.path, path)
+-			}
+-		})
+-	}
+-}
+-
+-func BenchmarkJoinPath(b *testing.B) {
+-	for _, test := range joinPathTests {
+-		b.Run("", func(b *testing.B) {
+-			for i := 0; i < b.N; i++ {
+-				syscall.JoinPath(test.dir, test.file)
+-			}
+-		})
+-	}
+-}
+-
+-func TestRandomGetOverflow(t *testing.T) {
+-	// Use unsafe.Slice to avoid actually allocating ~4GB.
+-	var dummy byte
+-	b := unsafe.Slice(&dummy, int(1<<32))
+-	if err := syscall.RandomGet(b); err != syscall.EINVAL {
+-		t.Errorf("syscall.RandomGet succeeds given a slice that is larger than what random_get supports, want %v", syscall.EINVAL)
+-	}
+-}
+diff --git a/src/syscall/rlimit_test.go b/src/syscall/rlimit_test.go
+index 764694fe..281b7d54 100644
+--- a/src/syscall/rlimit_test.go
++++ b/src/syscall/rlimit_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package syscall_test
+ 
+diff --git a/src/time/zoneinfo_unix_test.go b/src/time/zoneinfo_unix_test.go
+index 92680c4f..b3ddaa44 100644
+--- a/src/time/zoneinfo_unix_test.go
++++ b/src/time/zoneinfo_unix_test.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix && !ios && !android
++//go:build (unix && !ios && !android) || wasip1
+ 
+ package time_test
+ 

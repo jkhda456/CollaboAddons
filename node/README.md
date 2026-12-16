@@ -5,8 +5,10 @@
 JavaScript programs and npm packages as they are, the **official Claude Code** among them:
 
 ```sh
-npm install -g @anthropic-ai/claude-code@2.1.112   # the last release that is JavaScript (cli.js);
-claude                                             # later ones are native x64/arm64 binaries
+claude-code-node                                   # the current release (claude-code-node.sh, below)
+claude
+
+npm install -g @anthropic-ai/claude-code@2.1.112   # or the last release that is JavaScript (cli.js)
 ```
 
 V8 cannot run on the guest (it generates machine code), so this is Node's own JavaScript library
@@ -41,6 +43,55 @@ ignored), native addons (`.node` files).
 
 Claude Code finds bash for its Bash tool and, in the guest, uses `rg` from `PATH` for Grep and Glob
 (node sets `USE_BUILTIN_RIPGREP=0` there: the ripgrep it bundles is a native binary).
+
+## The current Claude Code: `claude-code-node.sh`
+
+Since 2.1.113 a Claude Code release is a native executable (Bun's `--compile`, x64/arm64), and the
+npm package only installs it; https://claude.ai/install.sh downloads it. `claude-code-node.sh` is
+that installer for the guest (in the add-on as `/usr/bin/claude-code-node`):
+
+```sh
+claude-code-node [stable|latest|VERSION]           # default: latest
+CLAUDE_NODE_HOME=/work/.claude-node claude-code-node   # kept between boots (the guest's HOME is in memory)
+```
+
+It takes the same file as install.sh (`linux-x64-musl`, checked against the release's
+`manifest.json`; zstd and sha256 through node), and unpacks the JavaScript Bun compiled into it
+(the ELF section `.bun`: 2,172 ES modules, 40 MB, with their text and file assets) into
+`$CLAUDE_NODE_HOME/versions/VERSION`, made to run on node:
+
+- `bun-shim.mjs`, which every module imports first, is the part of Bun's API the build uses, on
+  Node's: `Bun.stringWidth`, `wrapAnsi`, `sliceAnsi`, `stripANSI`, `hash`, `CryptoHasher`, `semver`,
+  `YAML` and `TOML` (the `yaml` and `smol-toml` packages), `which`, `spawn`/`spawnSync`, `file`,
+  `write`, `stdin`, zstd, `sleepSync`, `deepEquals`, ..., and `Bun.ant.CellSegmenter`, the native
+  class of Anthropic's Bun that the terminal UI writes its screen with. What is left out
+  (`Bun.serve`, `listen`, `connect`, `Terminal`, `Transpiler`, `SQL`, `WebView`) belongs to features
+  that check for it.
+- `import.meta.require` (Bun's `require` in an ES module) is the shim's: text assets give their
+  text, and a module that has started gives its namespace, as Bun does. A `require()` of a chunk
+  that runs while its module is evaluated (outside every function, or in a function called there)
+  becomes `import * as` (a small tokenizer finds them), so that a cycle between chunks is evaluated
+  as Bun evaluates it; Node's `require()` of an ES module refuses cycles.
+- The paths Bun gave the modules (`/$bunfs/root/...`) become the version folder's, so a version is
+  unpacked where it stays. `ws` (built into Bun) comes from the npm registry, checked against the
+  sha512 the script pins, and `node-fetch` is node's `fetch`.
+- One change to the build's code: its "embedded search tools" (the native executable is also
+  `bfs` and `ugrep`, run by the Bash tool's shell as `find` and `grep`) are off, so the Glob and
+  Grep tools work, on `rg`.
+
+`~/.local/bin/claude` (`CLAUDE_NODE_BIN`) runs it with node, with `DISABLE_AUTOUPDATER=1` (the
+updater installs native executables) and its compile cache in `$CLAUDE_NODE_HOME/compile-cache`.
+The terminal UI, `-p` with each output format, the tools, sessions and settings work; its screens
+are those of the native executable (compared cell by cell, with colors, in a pseudo-terminal on
+the host). Installing takes about 50 s; Claude Code starts in about 6 s with its compile cache
+(20 s the first time, and the first node of a boot takes 4 s more).
+
+The network policy must allow `downloads.claude.ai` and `registry.npmjs.org` to install, and
+`api.anthropic.com` (with the add-on's `apiKey`) to use it.
+
+It needs a node whose `require()` of an ES module walks the module graph once
+(`patches/quickjs`, `JS_ModuleIsGraphAsync`): the build's modules import each other in cycles, and
+a walk of every path through them does not end.
 
 ## Start-up: the compile cache
 
@@ -110,5 +161,6 @@ patches/node/       libuv: posix_spawn only, no io_uring, a thread entry for was
 patches/ripgrep/    no mmap, no fork on wasm
 build/patchwork/    the scripts the patches were made with
 tools/              fetch/build scripts for wasm3, bash, ripgrep; generators for tables
+claude-code-node.sh the installer of the current Claude Code (/usr/bin/claude-code-node)
 tests/              node_cases.js, the guest tests, the mock API
 ```

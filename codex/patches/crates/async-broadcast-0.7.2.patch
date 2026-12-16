@@ -1,0 +1,38 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -779,7 +779,7 @@
+     /// drop(r);
+     /// assert_eq!(s.broadcast_blocking(2), Err(SendError(2)));
+     /// ```
+-    #[cfg(not(target_family = "wasm"))]
++    #[cfg(not(all(target_family = "wasm", not(target_os = "linux"))))]
+     pub fn broadcast_blocking(&self, msg: T) -> Result<Option<T>, SendError<T>> {
+         self.broadcast_direct(msg).wait()
+     }
+@@ -1292,7 +1292,7 @@
+     /// assert_eq!(r.recv_blocking(), Ok(1));
+     /// assert_eq!(r.recv_blocking(), Err(RecvError::Closed));
+     /// ```
+-    #[cfg(not(target_family = "wasm"))]
++    #[cfg(not(all(target_family = "wasm", not(target_os = "linux"))))]
+     pub fn recv_blocking(&mut self) -> Result<T, RecvError> {
+         self.recv_direct().wait()
+     }
+@@ -1718,7 +1718,7 @@
+     #[derive(Debug)]
+     #[must_use = "futures do nothing unless .awaited"]
+     pub struct Send<'a, T: Clone>(SendInner<'a, T> => Result<Option<T>, SendError<T>>);
+-    #[cfg(not(target_family = "wasm"))]
++    #[cfg(not(all(target_family = "wasm", not(target_os = "linux"))))]
+     pub(crate) wait();
+ }
+ 
+@@ -1791,7 +1791,7 @@
+     #[derive(Debug)]
+     #[must_use = "futures do nothing unless .awaited"]
+     pub struct Recv<'a, T: Clone>(RecvInner<'a, T> => Result<T, RecvError>);
+-    #[cfg(not(target_family = "wasm"))]
++    #[cfg(not(all(target_family = "wasm", not(target_os = "linux"))))]
+     pub(crate) wait();
+ }
+ 

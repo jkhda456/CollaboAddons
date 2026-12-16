@@ -1,0 +1,65 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -477,10 +477,10 @@
+ 
+ /// HTTP client backed by the [curl](https://crates.io/crates/curl) crate.
+ /// Requires "curl" feature.
+-#[cfg(all(feature = "curl", not(target_arch = "wasm32")))]
++#[cfg(all(feature = "curl", not(all(target_arch = "wasm32", not(target_os = "linux")))))]
+ mod curl_client;
+ 
+-#[cfg(all(feature = "curl", target_arch = "wasm32"))]
++#[cfg(all(feature = "curl", all(target_arch = "wasm32", not(target_os = "linux"))))]
+ compile_error!("wasm32 is not supported with the `curl` feature. Use the `reqwest` backend or a custom backend for wasm32 support");
+ 
+ /// Device Authorization Flow OAuth2 implementation
+@@ -519,7 +519,7 @@
+ 
+ pub use crate::client::{Client, EndpointMaybeSet, EndpointNotSet, EndpointSet, EndpointState};
+ pub use crate::code::AuthorizationRequest;
+-#[cfg(all(feature = "curl", not(target_arch = "wasm32")))]
++#[cfg(all(feature = "curl", not(all(target_arch = "wasm32", not(target_os = "linux")))))]
+ pub use crate::curl_client::CurlHttpClient;
+ pub use crate::devicecode::{
+     DeviceAccessTokenRequest, DeviceAuthorizationRequest, DeviceAuthorizationResponse,
+@@ -553,7 +553,7 @@
+ pub use http;
+ pub use url;
+ 
+-#[cfg(all(feature = "curl", not(target_arch = "wasm32")))]
++#[cfg(all(feature = "curl", not(all(target_arch = "wasm32", not(target_os = "linux")))))]
+ pub use ::curl;
+ 
+ #[cfg(any(feature = "reqwest", feature = "reqwest-blocking"))]
+--- a/src/reqwest_client.rs
++++ b/src/reqwest_client.rs
+@@ -6,9 +6,9 @@
+ impl<'c> AsyncHttpClient<'c> for reqwest::Client {
+     type Error = HttpClientError<reqwest::Error>;
+ 
+-    #[cfg(target_arch = "wasm32")]
++    #[cfg(all(target_arch = "wasm32", not(target_os = "linux")))]
+     type Future = Pin<Box<dyn Future<Output = Result<HttpResponse, Self::Error>> + 'c>>;
+-    #[cfg(not(target_arch = "wasm32"))]
++    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+     type Future =
+         Pin<Box<dyn Future<Output = Result<HttpResponse, Self::Error>> + Send + Sync + 'c>>;
+ 
+@@ -21,7 +21,7 @@
+ 
+             let mut builder = http::Response::builder().status(response.status());
+ 
+-            #[cfg(not(target_arch = "wasm32"))]
++            #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+             {
+                 builder = builder.version(response.version());
+             }
+@@ -37,7 +37,7 @@
+     }
+ }
+ 
+-#[cfg(all(feature = "reqwest-blocking", not(target_arch = "wasm32")))]
++#[cfg(all(feature = "reqwest-blocking", not(all(target_arch = "wasm32", not(target_os = "linux")))))]
+ impl crate::SyncHttpClient for reqwest::blocking::Client {
+     type Error = HttpClientError<reqwest::Error>;
+ 

@@ -1,0 +1,57 @@
+{
+  "name": "codex",
+  "description": "codex: OpenAI's Codex CLI, with the OpenAI API or an OpenAI-compatible Responses API server",
+  "extraAllowedHeaders": [
+    "user-agent",
+    "originator",
+    "version",
+    "session_id",
+    "conversation_id",
+    "openai-beta",
+    "openai-organization",
+    "openai-project",
+    "chatgpt-account-id",
+    "content-encoding",
+    "cookie",
+    "traceparent",
+    "tracestate",
+    "x-client-request-id",
+    "x-openai-subagent",
+    "x-openai-actor-authorization",
+    "x-openai-internal-codex-residency",
+    "x-codex-installation-id",
+    "x-codex-parent-thread-id",
+    "x-codex-turn-metadata",
+    "x-codex-turn-state",
+    "x-codex-window-id",
+    "mcp-session-id",
+    "mcp-protocol-version",
+    "last-event-id"
+  ],
+  "apiKey": {
+    "selector": "provider",
+    "default": "openai",
+    "variants": {
+      "openai": {
+        "baseUrl": "https://api.openai.com/v1",
+        "header": "authorization",
+        "value": "Bearer {key}"
+      },
+      "compatible": {
+        "baseUrl": "http://localhost:8000/v1",
+        "header": "authorization",
+        "value": "Bearer {key}"
+      },
+      "ollama": {
+        "baseUrl": "http://localhost:11434/v1",
+        "header": "authorization",
+        "value": "Bearer {key}"
+      },
+      "lmstudio": {
+        "baseUrl": "http://localhost:1234/v1",
+        "header": "authorization",
+        "value": "Bearer {key}"
+      }
+    }
+  }
+}

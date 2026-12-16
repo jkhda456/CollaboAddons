@@ -1,4 +1,4 @@
 {
   "name": "llvm",
-  "description": "LLVM toolchain in the guest: clang, lld, llvm-ar and the LLVM tools as wasm32 Linux programs, with cc/c++ and a sysroot (musl, libc++ with exceptions, compiler-rt) to build the guest's own programs and the shared libraries its dlopen loads"
+  "description": "llvm: clang, cc/c++, lld and the LLVM tools, with a musl and libc++ sysroot for guest programs"
 }

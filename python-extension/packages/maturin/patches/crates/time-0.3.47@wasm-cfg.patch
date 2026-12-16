@@ -1,0 +1,82 @@
+wasm32 cfgs that mean "a browser" narrowed to wasm that is not Linux (target_arch = "wasm32" -> all(target_arch = "wasm32", not(target_os = "linux")), target_family likewise), as the typst and codex add-ons' patches/narrow-wasm-cfg.py does.
+
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -205,7 +205,7 @@
+ [target."cfg(__ui_tests)".dev-dependencies.trybuild]
+ version = "1.0.102"
+ 
+-[target.'cfg(all(target_family = "wasm", not(any(target_os = "emscripten", target_os = "wasi"))))'.dependencies.js-sys]
++[target.'cfg(all(all(target_family = "wasm", not(target_os = "linux")), not(any(target_os = "emscripten", target_os = "wasi"))))'.dependencies.js-sys]
+ version = "0.3.58"
+ optional = true
+ 
+--- a/src/interop/mod.rs
++++ b/src/interop/mod.rs
+@@ -10,13 +10,13 @@
+ // of which type should be the "primary" type in the module name.
+ 
+ #[cfg(all(
+-    target_family = "wasm",
++    all(target_family = "wasm", not(target_os = "linux")),
+     not(any(target_os = "emscripten", target_os = "wasi")),
+     feature = "wasm-bindgen"
+ ))]
+ mod js_sys_date_offsetdatetime;
+ #[cfg(all(
+-    target_family = "wasm",
++    all(target_family = "wasm", not(target_os = "linux")),
+     not(any(target_os = "emscripten", target_os = "wasi")),
+     feature = "wasm-bindgen"
+ ))]
+--- a/src/offset_date_time.rs
++++ b/src/offset_date_time.rs
+@@ -101,7 +101,7 @@
+     #[inline]
+     pub fn now_utc() -> Self {
+         #[cfg(all(
+-            target_family = "wasm",
++            all(target_family = "wasm", not(target_os = "linux")),
+             not(any(target_os = "emscripten", target_os = "wasi")),
+             feature = "wasm-bindgen"
+         ))]
+@@ -110,7 +110,7 @@
+         }
+ 
+         #[cfg(not(all(
+-            target_family = "wasm",
++            all(target_family = "wasm", not(target_os = "linux")),
+             not(any(target_os = "emscripten", target_os = "wasi")),
+             feature = "wasm-bindgen"
+         )))]
+--- a/src/sys/local_offset_at/mod.rs
++++ b/src/sys/local_offset_at/mod.rs
+@@ -9,7 +9,7 @@
+ #[cfg_attr(target_family = "unix", path = "unix.rs")]
+ #[cfg_attr(
+     all(
+-        target_family = "wasm",
++        all(target_family = "wasm", not(target_os = "linux")),
+         not(any(target_os = "emscripten", target_os = "wasi")),
+         feature = "wasm-bindgen"
+     ),
+--- a/src/utc_date_time.rs
++++ b/src/utc_date_time.rs
+@@ -115,7 +115,7 @@
+     #[inline]
+     pub fn now() -> Self {
+         #[cfg(all(
+-            target_family = "wasm",
++            all(target_family = "wasm", not(target_os = "linux")),
+             not(any(target_os = "emscripten", target_os = "wasi")),
+             feature = "wasm-bindgen"
+         ))]
+@@ -124,7 +124,7 @@
+         }
+ 
+         #[cfg(not(all(
+-            target_family = "wasm",
++            all(target_family = "wasm", not(target_os = "linux")),
+             not(any(target_os = "emscripten", target_os = "wasi")),
+             feature = "wasm-bindgen"
+         )))]

@@ -1,0 +1,56 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -96,5 +96,5 @@
+ [dev-dependencies.futures-lite]
+ version = "2"
+ 
+-[target.'cfg(target_family = "wasm")'.dev-dependencies.wasm-bindgen-test]
++[target.'cfg(all(target_family = "wasm", not(target_os = "linux")))'.dev-dependencies.wasm-bindgen-test]
+ version = "0.3.37"
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -320,7 +320,7 @@
+     /// drop(r);
+     /// assert_eq!(s.send_blocking(2), Err(SendError(2)));
+     /// ```
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub fn send_blocking(&self, msg: T) -> Result<(), SendError<T>> {
+         self.send(msg).wait()
+     }
+@@ -706,7 +706,7 @@
+     /// assert_eq!(r.recv_blocking(), Ok(1));
+     /// assert_eq!(r.recv_blocking(), Err(RecvError));
+     /// ```
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub fn recv_blocking(&self) -> Result<T, RecvError> {
+         self.recv().wait()
+     }
+@@ -1208,7 +1208,7 @@
+     #[derive(Debug)]
+     #[must_use = "futures do nothing unless you `.await` or poll them"]
+     pub struct Send<'a, T>(SendInner<'a, T> => Result<(), SendError<T>>);
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub(crate) wait();
+ }
+ 
+@@ -1267,7 +1267,7 @@
+     #[derive(Debug)]
+     #[must_use = "futures do nothing unless you `.await` or poll them"]
+     pub struct Recv<'a, T>(RecvInner<'a, T> => Result<T, RecvError>);
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub(crate) wait();
+ }
+ 
+@@ -1322,7 +1322,7 @@
+     #[derive(Debug)]
+     #[must_use = "futures do nothing unless you `.await` or poll them"]
+     pub struct Closed<'a, T>(ClosedInner<'a, T> => ());
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub(crate) wait();
+ }
+ 

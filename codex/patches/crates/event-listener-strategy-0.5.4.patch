@@ -1,0 +1,48 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -69,7 +69,7 @@
+ [dev-dependencies.futures-lite]
+ version = "2.0.0"
+ 
+-[target.'cfg(target_family = "wasm")'.dev-dependencies.wasm-bindgen-test]
++[target.'cfg(all(target_family = "wasm", not(target_os = "linux")))'.dev-dependencies.wasm-bindgen-test]
+ version = "0.3.37"
+ 
+ [lints.rust.unexpected_cfgs]
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -300,8 +300,8 @@
+     ///
+     /// The future should only return `Pending` if `Strategy::poll` returns error. Otherwise,
+     /// this function polls the future in a hot loop.
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
+-    #[cfg_attr(docsrs, doc(all(feature = "std", not(target_family = "wasm"))))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
++    #[cfg_attr(docsrs, doc(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux"))))))]
+     fn wait(mut self) -> Self::Output
+     where
+         Self: Sized,
+@@ -486,12 +486,12 @@
+ 
+ /// A strategy that blocks the current thread until the event is signalled.
+ #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+-#[cfg(all(feature = "std", not(target_family = "wasm")))]
++#[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+ pub struct Blocking {
+     _private: (),
+ }
+ 
+-#[cfg(all(feature = "std", not(target_family = "wasm")))]
++#[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+ impl Strategy<'_> for Blocking {
+     type Context = ();
+     type Future = Ready;
+@@ -538,7 +538,7 @@
+ fn send_and_sync() {
+     fn assert_send_and_sync<T: Send + Sync>() {}
+ 
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     {
+         assert_send_and_sync::<Blocking>();
+         assert_send_and_sync::<Ready>();

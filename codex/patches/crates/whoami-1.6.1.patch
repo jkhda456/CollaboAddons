@@ -1,0 +1,93 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -56,7 +56,7 @@
+ name = "whoami"
+ path = "src/lib.rs"
+ 
+-[target.'cfg(all(target_arch = "wasm32", not(target_os = "wasi"), not(daku)))'.dependencies.web-sys]
++[target.'cfg(all(all(target_arch = "wasm32", not(target_os = "linux")), not(target_os = "wasi"), not(daku)))'.dependencies.web-sys]
+ version = "0.3"
+ features = [
+     "Navigator",
+@@ -66,10 +66,10 @@
+ ]
+ optional = true
+ 
+-[target.'cfg(all(target_arch = "wasm32", target_os = "wasi"))'.dependencies.wasite]
++[target.'cfg(all(all(target_arch = "wasm32", not(target_os = "linux")), target_os = "wasi"))'.dependencies.wasite]
+ version = "0.1"
+ 
+-[target.'cfg(all(target_os = "redox", not(target_arch = "wasm32")))'.dependencies.libredox]
++[target.'cfg(all(target_os = "redox", not(all(target_arch = "wasm32", not(target_os = "linux")))))'.dependencies.libredox]
+ version = "0.1.1"
+ 
+ [lints.rust.unexpected_cfgs]
+--- a/src/conversions.rs
++++ b/src/conversions.rs
+@@ -7,8 +7,8 @@
+ 
+ pub(crate) fn string_from_os(string: OsString) -> Result<String> {
+     #[cfg(any(
+-        all(not(target_os = "windows"), not(target_arch = "wasm32")),
+-        all(target_arch = "wasm32", target_os = "wasi"),
++        all(not(target_os = "windows"), not(all(target_arch = "wasm32", not(target_os = "linux")))),
++        all(all(target_arch = "wasm32", not(target_os = "linux")), target_os = "wasi"),
+     ))]
+     {
+         #[cfg(not(target_os = "wasi"))]
+@@ -22,7 +22,7 @@
+ 
+     #[cfg(any(
+         target_os = "windows",
+-        all(target_arch = "wasm32", not(target_os = "wasi")),
++        all(all(target_arch = "wasm32", not(target_os = "linux")), not(target_os = "wasi")),
+     ))]
+     {
+         string.into_string().map_err(|_| {
+--- a/src/os.rs
++++ b/src/os.rs
+@@ -1,10 +1,10 @@
+ #![allow(unsafe_code)]
+ 
+ // Daku
+-#[cfg_attr(all(target_arch = "wasm32", daku), path = "os/daku.rs")]
++#[cfg_attr(all(all(target_arch = "wasm32", not(target_os = "linux")), daku), path = "os/daku.rs")]
+ // Redox
+ #[cfg_attr(
+-    all(target_os = "redox", not(target_arch = "wasm32")),
++    all(target_os = "redox", not(all(target_arch = "wasm32", not(target_os = "linux")))),
+     path = "os/redox.rs"
+ )]
+ // Unix
+@@ -20,19 +20,19 @@
+             target_os = "illumos",
+             target_os = "hurd",
+         ),
+-        not(target_arch = "wasm32")
++        not(all(target_arch = "wasm32", not(target_os = "linux")))
+     ),
+     path = "os/unix.rs"
+ )]
+ // Wasi
+ #[cfg_attr(
+-    all(target_arch = "wasm32", target_os = "wasi"),
++    all(all(target_arch = "wasm32", not(target_os = "linux")), target_os = "wasi"),
+     path = "os/wasi.rs"
+ )]
+ // Web
+ #[cfg_attr(
+     all(
+-        target_arch = "wasm32",
++        all(target_arch = "wasm32", not(target_os = "linux")),
+         not(target_os = "wasi"),
+         not(daku),
+         feature = "web",
+@@ -41,7 +41,7 @@
+ )]
+ // Windows
+ #[cfg_attr(
+-    all(target_os = "windows", not(target_arch = "wasm32")),
++    all(target_os = "windows", not(all(target_arch = "wasm32", not(target_os = "linux")))),
+     path = "os/windows.rs"
+ )]
+ mod target;

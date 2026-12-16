@@ -13,8 +13,8 @@
 #
 # The guest is the packaged runtime (dist/runtime/collabo-core-<platform>, COLLABO_RUNTIME) with
 # out/node.cpio (NODE_CPIO); NODE_ENGINE picks another engine binary. npm needs an engine with
-# addons/mod/0006 (deep guest stacks): until the runtime has it, give the one built with it, e.g.
-#   NODE_ENGINE=engine/target/release/collabo-core-engine addons/node/tests/run.sh
+# addons/mod/0006 (deep guest stacks), which the tree's engine has; for an older runtime, give an
+# engine built with it, e.g. NODE_ENGINE=engine/target/release/collabo-core-engine
 set -euo pipefail
 T="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 A="$(dirname "$T")"

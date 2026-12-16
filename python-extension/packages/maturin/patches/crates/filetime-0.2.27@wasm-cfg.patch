@@ -1,0 +1,13 @@
+The rust add-on's addons/rust/patches/crates/filetime-0.2.27@wasm-cfg.patch (the same crate version).
+
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -47,7 +47,7 @@
+     } else if #[cfg(windows)] {
+         #[path = "windows.rs"]
+         mod imp;
+-    } else if #[cfg(all(target_family = "wasm", not(target_os = "emscripten")))] {
++    } else if #[cfg(all(all(target_family = "wasm", not(target_os = "linux")), not(target_os = "emscripten")))] {
+         #[path = "wasm.rs"]
+         mod imp;
+     } else {

@@ -1,0 +1,230 @@
+cmd/go, go.env, internal/testenv: the go command in the guest.
+
+- go.env: GOTOOLCHAIN=local (no release has a toolchain for this guest to switch to).
+- cfg: -p defaults to the CPUs on wasm, where each build is a process of its own and a Go
+  program has one thread (GOMAXPROCS is 1).
+- cache: a new build cache starts with the entries of $GOROOT/pkg/cache, if there is one (hard
+  links, copies on another file system), and its last trim now: collaboCore's distribution has
+  the standard library compiled there, as every guest session starts with an empty home.
+- lockedfile: flock on wasip1; base: ETXTBSY; modfetch: EROFS is Linux's 30.
+- internal/testenv: wasip1 can exec (no probe by running the test binary).
+
+diff --git a/go.env b/go.env
+index 6ff2b921..801980cc 100644
+--- a/go.env
++++ b/go.env
+@@ -7,6 +7,7 @@
+ GOPROXY=https://proxy.golang.org,direct
+ GOSUMDB=sum.golang.org
+ 
+-# Automatically download newer toolchains as directed by go.mod files.
++# collaboCore: the toolchain is this one, built for the guest; Go's releases have none for it,
++# so a go.mod that needs a newer Go is an error rather than a download.
+ # See https://go.dev/doc/toolchain for details.
+-GOTOOLCHAIN=auto
++GOTOOLCHAIN=local
+diff --git a/src/cmd/go/internal/base/error_notunix.go b/src/cmd/go/internal/base/error_notunix.go
+index c7780fa3..69d04ec8 100644
+--- a/src/cmd/go/internal/base/error_notunix.go
++++ b/src/cmd/go/internal/base/error_notunix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build !unix
++//go:build !unix && !wasip1
+ 
+ package base
+ 
+diff --git a/src/cmd/go/internal/base/error_unix.go b/src/cmd/go/internal/base/error_unix.go
+index 2dcd75e5..5b081b4e 100644
+--- a/src/cmd/go/internal/base/error_unix.go
++++ b/src/cmd/go/internal/base/error_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package base
+ 
+diff --git a/src/cmd/go/internal/cache/default.go b/src/cmd/go/internal/cache/default.go
+index cc4e0517..80c42f04 100644
+--- a/src/cmd/go/internal/cache/default.go
++++ b/src/cmd/go/internal/cache/default.go
+@@ -6,9 +6,12 @@ package cache
+ 
+ import (
+ 	"fmt"
++	"io"
+ 	"os"
+ 	"path/filepath"
++	"strconv"
+ 	"sync"
++	"time"
+ 
+ 	"cmd/go/internal/base"
+ 	"cmd/go/internal/cfg"
+@@ -41,9 +44,13 @@ func initDefaultCache() Cache {
+ 	if dir == "off" {
+ 		base.Fatalf("build cache is disabled by GOCACHE=off, but required as of Go 1.12")
+ 	}
++	_, statErr := os.Stat(dir)
+ 	if err := os.MkdirAll(dir, 0o777); err != nil {
+ 		base.Fatalf("failed to initialize build cache at %s: %s\n", dir, err)
+ 	}
++	if os.IsNotExist(statErr) {
++		seedCache(dir)
++	}
+ 	if _, err := os.Stat(filepath.Join(dir, "README")); err != nil {
+ 		// Best effort.
+ 		os.WriteFile(filepath.Join(dir, "README"), []byte(cacheREADME), 0666)
+@@ -103,3 +110,56 @@ func DefaultDir() (string, bool, error) {
+ 
+ 	return defaultDir, defaultDirChanged, defaultDirErr
+ }
++
++// seedCache fills a new build cache with the entries of $GOROOT/pkg/cache, if there is one:
++// collaboCore's distribution has the standard library compiled there, for its guest, where
++// every session starts with an empty home and compiling the standard library takes a minute.
++// The entries are hard links (copies on another file system). Their mtimes are those of the
++// distribution's files, so the time of the cache's last trim is now: the entries a build uses
++// get a new mtime, and the others go at a trim, as old entries do.
++func seedCache(dir string) {
++	seed := filepath.Join(cfg.GOROOT, "pkg", "cache")
++	subdirs, err := os.ReadDir(seed)
++	if err != nil {
++		return
++	}
++	for _, sub := range subdirs {
++		if !sub.IsDir() || len(sub.Name()) != 2 {
++			continue
++		}
++		files, err := os.ReadDir(filepath.Join(seed, sub.Name()))
++		if err != nil {
++			continue
++		}
++		if err := os.MkdirAll(filepath.Join(dir, sub.Name()), 0o777); err != nil {
++			return
++		}
++		for _, f := range files {
++			src := filepath.Join(seed, sub.Name(), f.Name())
++			dst := filepath.Join(dir, sub.Name(), f.Name())
++			if os.Link(src, dst) != nil {
++				copySeedFile(dst, src)
++			}
++		}
++	}
++	os.WriteFile(filepath.Join(dir, "trim.txt"), []byte(strconv.FormatInt(time.Now().Unix(), 10)), 0o666)
++}
++
++func copySeedFile(dst, src string) {
++	r, err := os.Open(src)
++	if err != nil {
++		return
++	}
++	defer r.Close()
++	w, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
++	if err != nil {
++		return
++	}
++	_, err = io.Copy(w, r)
++	if cerr := w.Close(); err == nil {
++		err = cerr
++	}
++	if err != nil {
++		os.Remove(dst)
++	}
++}
+diff --git a/src/cmd/go/internal/cfg/cfg.go b/src/cmd/go/internal/cfg/cfg.go
+index 78cbbb94..907d91fe 100644
+--- a/src/cmd/go/internal/cfg/cfg.go
++++ b/src/cmd/go/internal/cfg/cfg.go
+@@ -84,7 +84,7 @@ var (
+ 	BuildJSON              bool                    // -json flag
+ 	BuildN                 bool                    // -n flag
+ 	BuildO                 string                  // -o flag
+-	BuildP                 = runtime.GOMAXPROCS(0) // -p flag
++	BuildP                 = defaultBuildP()       // -p flag
+ 	BuildPGO               string                  // -pgo flag
+ 	BuildPkgdir            string                  // -pkgdir flag
+ 	BuildRace              bool                    // -race flag
+@@ -703,3 +703,13 @@ func (d *dirInfo) Mode() fs.FileMode { return d.dir.Type() }
+ func (d *dirInfo) Size() int64        { panic("dirInfo.Size") }
+ func (d *dirInfo) ModTime() time.Time { panic("dirInfo.ModTime") }
+ func (d *dirInfo) Sys() any           { panic("dirInfo.Sys") }
++
++// defaultBuildP is the default of -p: as many builds as the Go program may run threads, but
++// on wasm (collaboCore's guest), where a program has one thread and the builds are processes
++// of their own, as many as the CPUs.
++func defaultBuildP() int {
++	if runtime.GOARCH == "wasm" {
++		return runtime.NumCPU()
++	}
++	return runtime.GOMAXPROCS(0)
++}
+diff --git a/src/cmd/go/internal/lockedfile/internal/filelock/filelock_other.go b/src/cmd/go/internal/lockedfile/internal/filelock/filelock_other.go
+index b16709ed..9a1f6f39 100644
+--- a/src/cmd/go/internal/lockedfile/internal/filelock/filelock_other.go
++++ b/src/cmd/go/internal/lockedfile/internal/filelock/filelock_other.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build !unix && !windows
++//go:build !unix && !windows && !wasip1
+ 
+ package filelock
+ 
+diff --git a/src/cmd/go/internal/lockedfile/internal/filelock/filelock_unix.go b/src/cmd/go/internal/lockedfile/internal/filelock/filelock_unix.go
+index 6f73b1bf..79ec6931 100644
+--- a/src/cmd/go/internal/lockedfile/internal/filelock/filelock_unix.go
++++ b/src/cmd/go/internal/lockedfile/internal/filelock/filelock_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build darwin || dragonfly || freebsd || illumos || linux || netbsd || openbsd
++//go:build darwin || dragonfly || freebsd || illumos || linux || netbsd || openbsd || wasip1
+ 
+ package filelock
+ 
+diff --git a/src/cmd/go/internal/modfetch/cache.go b/src/cmd/go/internal/modfetch/cache.go
+index 7b728906..783231e9 100644
+--- a/src/cmd/go/internal/modfetch/cache.go
++++ b/src/cmd/go/internal/modfetch/cache.go
+@@ -688,7 +688,7 @@ func writeDiskCache(ctx context.Context, file string, data []byte) error {
+ }
+ 
+ // isErrReadOnlyFS reports whether err is a read-only filesystem error
+-// (syscall.EROFS on Unix/wasip1, ERROR_NOT_SUPPORTED on Windows).
++// (syscall.EROFS on Unix and wasip1 (collaboCore: Linux's), ERROR_NOT_SUPPORTED on Windows).
+ func isErrReadOnlyFS(err error) bool {
+ 	switch runtime.GOOS {
+ 	case "plan9":
+@@ -696,9 +696,6 @@ func isErrReadOnlyFS(err error) bool {
+ 	case "windows":
+ 		const ERROR_NOT_SUPPORTED = 50
+ 		return errors.Is(err, syscall.Errno(ERROR_NOT_SUPPORTED))
+-	case "wasip1":
+-		const EROFS = 69
+-		return errors.Is(err, syscall.Errno(EROFS))
+ 	default: // unix and js
+ 		const EROFS = 30
+ 		return errors.Is(err, syscall.Errno(EROFS))
+diff --git a/src/internal/testenv/exec.go b/src/internal/testenv/exec.go
+index 7b251b60..a8e72806 100644
+--- a/src/internal/testenv/exec.go
++++ b/src/internal/testenv/exec.go
+@@ -43,8 +43,9 @@ func MustHaveExec(t testing.TB) {
+ 
+ var tryExec = sync.OnceValue(func() error {
+ 	switch runtime.GOOS {
+-	case "wasip1", "js", "ios":
++	case "js", "ios":
+ 	default:
++		// collaboCore: wasip1 runs on a Linux guest, with exec.
+ 		// Assume that exec always works on non-mobile platforms and Android.
+ 		return nil
+ 	}

@@ -1,0 +1,84 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -97,7 +97,7 @@
+ use std::thread;
+ use std::time::Duration;
+ 
+-#[cfg(not(target_family = "wasm"))]
++#[cfg(not(all(target_family = "wasm", not(target_os = "linux"))))]
+ use std::env;
+ 
+ use async_channel::{bounded, Receiver};
+@@ -114,7 +114,7 @@
+ pub use async_task::Task;
+ 
+ /// Default value for max threads that Executor can grow to
+-#[cfg(not(target_family = "wasm"))]
++#[cfg(not(all(target_family = "wasm", not(target_os = "linux"))))]
+ const DEFAULT_MAX_THREADS: NonZeroUsize = {
+     if let Some(size) = NonZeroUsize::new(500) {
+         size
+@@ -124,15 +124,15 @@
+ };
+ 
+ /// Minimum value for max threads config
+-#[cfg(not(target_family = "wasm"))]
++#[cfg(not(all(target_family = "wasm", not(target_os = "linux"))))]
+ const MIN_MAX_THREADS: usize = 1;
+ 
+ /// Maximum value for max threads config
+-#[cfg(not(target_family = "wasm"))]
++#[cfg(not(all(target_family = "wasm", not(target_os = "linux"))))]
+ const MAX_MAX_THREADS: usize = 10000;
+ 
+ /// Env variable that allows to override default value for max threads.
+-#[cfg(not(target_family = "wasm"))]
++#[cfg(not(all(target_family = "wasm", not(target_os = "linux"))))]
+ const MAX_THREADS_ENV: &str = "BLOCKING_MAX_THREADS";
+ 
+ /// The blocking executor.
+@@ -173,7 +173,7 @@
+ }
+ 
+ impl Executor {
+-    #[cfg(not(target_family = "wasm"))]
++    #[cfg(not(all(target_family = "wasm", not(target_os = "linux"))))]
+     fn max_threads() -> NonZeroUsize {
+         match env::var(MAX_THREADS_ENV) {
+             Ok(v) => v
+@@ -185,7 +185,7 @@
+         }
+     }
+ 
+-    #[cfg(target_family = "wasm")]
++    #[cfg(all(target_family = "wasm", not(target_os = "linux")))]
+     fn max_threads() -> NonZeroUsize {
+         NonZeroUsize::new(1).unwrap()
+     }
+@@ -193,7 +193,7 @@
+     /// Get a reference to the global executor.
+     #[inline]
+     fn get() -> &'static Self {
+-        #[cfg(not(target_family = "wasm"))]
++        #[cfg(not(all(target_family = "wasm", not(target_os = "linux"))))]
+         {
+             static EXECUTOR: Executor = Executor {
+                 inner: Mutex::new(Inner {
+@@ -208,7 +208,7 @@
+             &EXECUTOR
+         }
+ 
+-        #[cfg(target_family = "wasm")]
++        #[cfg(all(target_family = "wasm", not(target_os = "linux")))]
+         panic!("cannot spawn a blocking task on WASM")
+     }
+ 
+@@ -996,7 +996,7 @@
+     }
+ }
+ 
+-#[cfg(all(test, not(target_family = "wasm")))]
++#[cfg(all(test, not(all(target_family = "wasm", not(target_os = "linux")))))]
+ mod tests {
+     use super::*;
+ 

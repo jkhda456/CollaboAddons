@@ -1,0 +1,11 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -134,7 +134,7 @@
+ [dev-dependencies.once_cell]
+ version = "1.16.0"
+ 
+-[target.'cfg(target_family = "wasm")'.dependencies.futures-lite]
++[target.'cfg(all(target_family = "wasm", not(target_os = "linux")))'.dependencies.futures-lite]
+ version = "2.0.0"
+ features = ["std"]
+ default-features = false

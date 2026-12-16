@@ -139,25 +139,56 @@ configure_cross() {
      AR=llvm-ar-19 RANLIB=llvm-ranlib-19 CFLAGS=-O2 CXXFLAGS=-O2 "$@")
 }
 
+# rust_env: the guest's Rust toolchain (python/build-rust-toolchain.sh, which this runs; it skips
+# when up to date) and cargo's environment: RUST_NIGHTLY, RUST_TARGET, RUST_HOST (this machine's
+# triple), RUSTUP_HOME, CARGO_HOME, PATH, and the host's C compiler for build scripts and proc
+# macros. A program for the guest (packages/maturin) links with the toolchain's own std
+# ($ROOT/.tools/rust-wasm/bin/rustc); an extension module needs rust_std_pic's.
+# RUST_LIBC is the cargo --config that puts the guest's libc (.tools/rust-wasm/libc: crates.io's made
+# the guest's by python/libc-wasm32) in place of crates.io's, whatever version a lock file names
+# (cargo's `paths` override; a [patch] takes only where the versions are equal); rust_libc_check DIR
+# stops the build when the libc of DIR's graph is not that one.
+rust_env() {
+  RUST_LIBC="paths=[\"$ROOT/.tools/rust-wasm/libc\"]"
+  RUST_NIGHTLY=nightly-2026-07-22 RUST_TARGET=wasm32-unknown-linux-musl   # as python/build-rust-toolchain.sh
+  export RUSTUP_HOME="$ROOT/.tools/rustup" CARGO_HOME="$ROOT/.tools/cargo"
+  export PATH="$CARGO_HOME/bin:$PATH"
+  bash "$ROOT/python/build-rust-toolchain.sh"
+  RUST_HOST="$(rustc +"$RUST_NIGHTLY" -vV | sed -n 's/^host: //p')"
+  # build scripts and proc macros are host programs, and this machine's C compiler is clang-19 (no `cc`)
+  export "CARGO_TARGET_$(echo "$RUST_HOST" | tr a-z- A-Z_)_LINKER=clang-19" "CC_${RUST_HOST//-/_}=clang-19" \
+         "CXX_${RUST_HOST//-/_}=clang++-19" "AR_${RUST_HOST//-/_}=llvm-ar-19"
+}
+# rust_target_std TARGET_DIR STD_STAMP: empty TARGET_DIR/<target> when the std it was built against is
+# not STD_STAMP's (cargo cannot tell two std builds of one rustc apart: crates built against the old one
+# stay, and rustc stops at "found possibly newer version of crate `std`")
+rust_target_std() {
+  local mark="$1/.std-stamp"
+  if [[ "$(cat "$mark" 2>/dev/null)" != "$(cat "$2")" ]]; then
+    rm -rf "${1:?}/$RUST_TARGET"; mkdir -p "$1"; cp "$2" "$mark"
+  fi
+}
+rust_libc_check() {
+  local found
+  found="$(cd "$1" && RUSTC="$ROOT/.tools/rust-wasm/bin/rustc" cargo +"$RUST_NIGHTLY" metadata --format-version 1 \
+      --filter-platform "$RUST_TARGET" --config "$RUST_LIBC" 2>/dev/null \
+    | python3 -I -c 'import json, sys; print(" ".join(sorted({p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"] == "libc"})))')"
+  [[ "$found" == "$ROOT/.tools/rust-wasm/libc/Cargo.toml" ]] \
+    || { echo "$1: libc is not the guest's (.tools/rust-wasm/libc): ${found:-none}" >&2; exit 1; }
+}
 # rust_std_pic: the guest's Rust standard library built position-independent, for the packages
 # written in Rust: an extension module is a shared library, and the std it links goes into it,
 # which the shared toolchain's (python/build-rust-toolchain.sh: static code, for programs) cannot.
-# Built as that script builds its own — its patched copy of rust-src, tombl's libc fork (the
+# Built as that script builds its own — its patched copy of rust-src, the guest's libc (the
 # guest's ILP32 musl), the locked dependencies, no backtraces (they need mmap and an unwinder) —
 # with -Crelocation-model=pic, into build/rust (stage rust-std). Sets RUST_NIGHTLY, RUST_TARGET,
 # RUSTC_PIC (a rustc that uses that std: cargo's RUSTC) and the cargo environment (RUSTUP_HOME,
 # CARGO_HOME, PATH, the host's C compiler for build scripts).
 rust_std_pic() {
   local R="$ROOT/.tools/rust-wasm" RS="$B/rust" tc host flags
-  RUST_NIGHTLY=nightly-2026-07-22 RUST_TARGET=wasm32-unknown-linux-musl   # as python/build-rust-toolchain.sh
-  export RUSTUP_HOME="$ROOT/.tools/rustup" CARGO_HOME="$ROOT/.tools/cargo"
-  export PATH="$CARGO_HOME/bin:$PATH"
-  bash "$ROOT/python/build-rust-toolchain.sh"
+  rust_env
   tc="$(rustc +"$RUST_NIGHTLY" --print sysroot)"
-  host="$(rustc +"$RUST_NIGHTLY" -vV | sed -n 's/^host: //p')"
-  # build scripts and proc macros are host programs, and this machine's C compiler is clang-19 (no `cc`)
-  export "CARGO_TARGET_$(echo "$host" | tr a-z- A-Z_)_LINKER=clang-19" "CC_${host//-/_}=clang-19" \
-         "CXX_${host//-/_}=clang++-19" "AR_${host//-/_}=llvm-ar-19"
+  host="$RUST_HOST"
   RUSTC_PIC="$RS/rustc"
   flags="-Cembed-bitcode=yes -Crelocation-model=pic --remap-path-prefix=$RS/src=/usr/src/rust --remap-path-prefix=$CARGO_HOME=/usr/src/cargo"
   local stamp="$RS/sysroot/lib/rustlib/$RUST_TARGET/lib/libstd.stamp"

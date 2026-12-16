@@ -1,4 +1,4 @@
 {
   "name": "python-extension",
-  "description": "python-extension: numpy, Pillow, LIEF, lxml, cffi, cryptography, rpds-py and mcp for python3"
+  "description": "python-extension: numpy, Pillow, LIEF, lxml, cffi, cryptography, rpds-py, mcp, maturin for python3"
 }

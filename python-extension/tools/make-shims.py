@@ -10,6 +10,9 @@ installed copy: a virtual environment, or a build's isolated one, gets the packa
 it (a few KiB, where the package is megabytes). The wheel's name and tags are the installed one's
 (its WHEEL file), so pip takes it where it would take a real wheel of that version; WHEEL's
 Generator says it is a shim. The top-level modules are those its RECORD installed (pillow's PIL).
+A package that carries a program as a wheel's script (maturin: <name>-<version>.data/scripts/maturin,
+in /usr/bin) gets, in that place, a launcher that runs the system's: in the boot image first, as the
+modules (a pip that put the shim over the system's copy leaves its launcher there), then /usr/bin.
 
 pip would still pick an index's sdist of a higher version over the shim, and no sdist of these
 builds here: each package must be in PIP_CONF's only-binary, or this stops. OUTDIR is emptied
@@ -79,6 +82,37 @@ def top_level(info_dir):
     return sorted(names)
 
 
+def scripts(info_dir):
+    """The programs the package's wheel carried as scripts: what its RECORD put in the scripts
+    directory (/usr/bin, ../../../bin from site-packages) that is no console script (pip writes
+    those itself, from entry_points.txt)."""
+    console = set()
+    eps = os.path.join(info_dir, "entry_points.txt")
+    if os.path.exists(eps):
+        parser = configparser.ConfigParser(delimiters=("=",))
+        parser.optionxform = str
+        parser.read(eps)
+        console = set(parser["console_scripts"]) if "console_scripts" in parser else set()
+    found = []
+    for line in open(os.path.join(info_dir, "RECORD")):
+        path = line.rsplit(",", 2)[0]
+        if path.startswith("../../../bin/") and path.count("/") == 4 and path[13:] not in console:
+            found.append(path[13:])
+    return sorted(found)
+
+
+LAUNCHER = """#!/bin/sh
+# {name} {version}: the system's, which this shim links (the python-extension add-on: tools/make-shims.py)
+for p in /run/collabo/images/usr/bin/{script} /usr/bin/{script}; do
+  [ -x "$p" ] || continue
+  case "$(head -c 2 "$p")" in '#!') continue ;; esac   # a launcher such as this one, not the program
+  exec "$p" "$@"
+done
+echo "{script}: the system's copy is gone (/usr/bin/{script}, the python-extension add-on's)" >&2
+exit 127
+"""
+
+
 def shim(info_dir, outdir, binary_only):
     info = os.path.basename(info_dir.rstrip("/"))
     if not info.endswith(".dist-info"):
@@ -94,6 +128,10 @@ def shim(info_dir, outdir, binary_only):
     pth = f"collabo-shim-{canonical(name).replace('-', '_')}.pth"
     entries = [(pth, ('import importlib.util as u; u.find_spec("_collabo_shim") and '
                       f'__import__("_collabo_shim").link({canonical(name)!r}, {tuple(names)!r})\n').encode())]
+    programs = scripts(info_dir)
+    for script in programs:
+        body = LAUNCHER.format(name=name, version=version, script=script)
+        entries.append((f"{info[:-len('.dist-info')]}.data/scripts/{script}", body.encode()))
     for directory, dirs, files in os.walk(info_dir):
         dirs.sort()
         for file in sorted(files):
@@ -109,9 +147,11 @@ def shim(info_dir, outdir, binary_only):
     with zipfile.ZipFile(whl, "w", zipfile.ZIP_DEFLATED) as z:
         for rel, data in entries:
             entry = zipfile.ZipInfo(rel, TIME)
-            entry.external_attr = 0o644 << 16
+            # (a script: a regular file, executable — pip makes it executable only with both)
+            entry.external_attr = (0o100755 if ".data/scripts/" in rel else 0o644) << 16
             z.writestr(entry, data, zipfile.ZIP_DEFLATED)
-    print(f"  {os.path.basename(whl):48} shim of {', '.join(names)}, {os.path.getsize(whl) // 1024} KiB")
+    print(f"  {os.path.basename(whl):48} shim of {', '.join(names + [s + ' (program)' for s in programs])}, "
+          f"{os.path.getsize(whl) // 1024} KiB")
 
 
 def main():

@@ -1,0 +1,367 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -100,7 +100,7 @@
+ version = "0.7"
+ optional = true
+ 
+-[target.'cfg(target_family = "wasm")'.dev-dependencies.wasm-bindgen-test]
++[target.'cfg(all(target_family = "wasm", not(target_os = "linux")))'.dev-dependencies.wasm-bindgen-test]
+ version = "0.3"
+ 
+ [lints.rust.unexpected_cfgs]
+--- a/src/barrier.rs
++++ b/src/barrier.rs
+@@ -129,7 +129,7 @@
+     /// # // Wait for threads to stop.
+     /// # std::thread::sleep(std::time::Duration::from_secs(1));
+     /// ```
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub fn wait_blocking(&self) -> BarrierWaitResult {
+         self.wait().wait()
+     }
+@@ -138,7 +138,7 @@
+ easy_wrapper! {
+     /// The future returned by [`Barrier::wait()`].
+     pub struct BarrierWait<'a>(BarrierWaitInner<'a> => BarrierWaitResult);
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub(crate) wait();
+ }
+ 
+--- a/src/mutex.rs
++++ b/src/mutex.rs
+@@ -11,7 +11,7 @@
+ // We don't use loom::UnsafeCell as that doesn't work with the Mutex API.
+ use crate::sync::atomic::{AtomicUsize, Ordering};
+ 
+-#[cfg(all(feature = "std", not(target_family = "wasm")))]
++#[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+ use std::time::{Duration, Instant};
+ 
+ use event_listener::{Event, EventListener};
+@@ -138,7 +138,7 @@
+     /// let guard = mutex.lock_blocking();
+     /// assert_eq!(*guard, 10);
+     /// ```
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     #[inline]
+     pub fn lock_blocking(&self) -> MutexGuard<'_, T> {
+         self.lock().wait()
+@@ -254,7 +254,7 @@
+     /// let guard = mutex.lock_arc_blocking();
+     /// assert_eq!(*guard, 10);
+     /// ```
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     #[inline]
+     pub fn lock_arc_blocking(self: &Arc<Self>) -> MutexGuardArc<T> {
+         self.lock_arc().wait()
+@@ -322,7 +322,7 @@
+ easy_wrapper! {
+     /// The future returned by [`Mutex::lock`].
+     pub struct Lock<'a, T: ?Sized>(LockInner<'a, T> => MutexGuard<'a, T>);
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub(crate) wait();
+ }
+ 
+@@ -380,7 +380,7 @@
+ easy_wrapper! {
+     /// The future returned by [`Mutex::lock_arc`].
+     pub struct LockArc<T: ?Sized>(LockArcInnards<T> => MutexGuardArc<T>);
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub(crate) wait();
+ }
+ 
+@@ -476,7 +476,7 @@
+ 
+ /// `pin_project_lite` doesn't support `#[cfg]` yet, so we have to do this manually.
+ struct Start {
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     start: Option<Instant>,
+ }
+ 
+@@ -488,7 +488,7 @@
+             mutex: Some(mutex),
+             listener: None,
+             start: Start {
+-                #[cfg(all(feature = "std", not(target_family = "wasm")))]
++                #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+                 start: None,
+             },
+             starved: false,
+@@ -523,7 +523,7 @@
+         context: &mut S::Context,
+     ) -> Poll<Self::Output> {
+         let this = self.as_mut().project();
+-        #[cfg(all(feature = "std", not(target_family = "wasm")))]
++        #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+         let start = *this.start.start.get_or_insert_with(Instant::now);
+         let mutex = Borrow::<Mutex<T>>::borrow(
+             this.mutex.as_ref().expect("future polled after completion"),
+@@ -577,7 +577,7 @@
+ 
+                     // If waiting for too long, fall back to a fairer locking strategy that will prevent
+                     // newer lock operations from starving us forever.
+-                    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++                    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+                     if start.elapsed() > Duration::from_micros(500) {
+                         break;
+                     }
+--- a/src/once_cell.rs
++++ b/src/once_cell.rs
+@@ -13,7 +13,7 @@
+ use event_listener::Event;
+ use event_listener_strategy::{NonBlocking, Strategy};
+ 
+-#[cfg(all(feature = "std", not(target_family = "wasm")))]
++#[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+ use event_listener::Listener;
+ 
+ /// The current state of the `OnceCell`.
+@@ -260,8 +260,8 @@
+     ///
+     /// # Example
+     ///
+-    #[cfg_attr(not(target_family = "wasm"), doc = "```rust")]
+-    #[cfg_attr(target_family = "wasm", doc = "```ignore")]
++    #[cfg_attr(not(all(target_family = "wasm", not(target_os = "linux"))), doc = "```rust")]
++    #[cfg_attr(all(target_family = "wasm", not(target_os = "linux")), doc = "```ignore")]
+     /// use async_lock::OnceCell;
+     /// use std::sync::Arc;
+     /// use std::time::Duration;
+@@ -331,7 +331,7 @@
+     ///
+     /// assert_eq!(cell.wait_blocking(), &1);
+     /// ```
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub fn wait_blocking(&self) -> &T {
+         // Fast path: see if the value is already initialized.
+         if let Some(value) = self.get() {
+@@ -434,7 +434,7 @@
+     ///
+     /// assert_eq!(result.unwrap(), &1);
+     /// ```
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub fn get_or_try_init_blocking<E>(
+         &self,
+         closure: impl FnOnce() -> Result<T, E>,
+@@ -511,7 +511,7 @@
+     /// assert_eq!(cell.get_or_init_blocking(|| 1), &1);
+     /// assert_eq!(cell.get_or_init_blocking(|| 2), &1);
+     /// ```
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub fn get_or_init_blocking(&self, closure: impl FnOnce() -> T + Unpin) -> &T {
+         let result = self.get_or_try_init_blocking(move || {
+             let result: Result<T, Infallible> = Ok(closure());
+@@ -582,7 +582,7 @@
+     /// assert_eq!(cell.get(), Some(&1));
+     /// assert_eq!(cell.set_blocking(2), Err(2));
+     /// ```
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub fn set_blocking(&self, value: T) -> Result<&T, T> {
+         let mut value = Some(value);
+         self.get_or_init_blocking(|| value.take().unwrap());
+@@ -787,7 +787,7 @@
+ }
+ 
+ /// Either return the result of a future now, or panic.
+-#[cfg(all(feature = "std", not(target_family = "wasm")))]
++#[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+ fn now_or_never<T>(f: impl Future<Output = T>) -> T {
+     use core::pin::pin;
+     use core::task::{Context, Poll, Waker};
+--- a/src/rwlock.rs
++++ b/src/rwlock.rs
+@@ -180,7 +180,7 @@
+     ///
+     /// assert!(lock.try_read().is_some());
+     /// ```
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     #[inline]
+     pub fn read_arc_blocking(self: &Arc<Self>) -> RwLockReadGuardArc<T> {
+         self.read_arc().wait()
+@@ -273,7 +273,7 @@
+     ///
+     /// assert!(lock.try_read().is_some());
+     /// ```
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     #[inline]
+     pub fn read_blocking(&self) -> RwLockReadGuard<'_, T> {
+         self.read().wait()
+@@ -379,7 +379,7 @@
+     /// let mut writer = RwLockUpgradableReadGuard::upgrade_blocking(reader);
+     /// *writer = 2;
+     /// ```
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     #[inline]
+     pub fn upgradable_read_blocking(&self) -> RwLockUpgradableReadGuard<'_, T> {
+         self.upgradable_read().wait()
+@@ -420,7 +420,7 @@
+     /// let mut writer = RwLockUpgradableReadGuardArc::upgrade_blocking(reader);
+     /// *writer = 2;
+     /// ```
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     #[inline]
+     pub fn upgradable_read_arc_blocking(self: &Arc<Self>) -> RwLockUpgradableReadGuardArc<T> {
+         self.upgradable_read_arc().wait()
+@@ -568,7 +568,7 @@
+     /// let writer = lock.write_blocking();
+     /// assert!(lock.try_read().is_none());
+     /// ```
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     #[inline]
+     pub fn write_blocking(&self) -> RwLockWriteGuard<'_, T> {
+         self.write().wait()
+@@ -648,7 +648,7 @@
+     /// let writer = lock.write_arc_blocking();
+     /// assert!(lock.try_read().is_none());
+     /// ```
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     #[inline]
+     pub fn write_arc_blocking(self: &Arc<Self>) -> RwLockWriteGuardArc<T> {
+         self.write_arc().wait()
+@@ -985,7 +985,7 @@
+     /// let mut writer = RwLockUpgradableReadGuard::upgrade_blocking(reader);
+     /// *writer = 2;
+     /// ```
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     #[inline]
+     pub fn upgrade_blocking(guard: Self) -> RwLockWriteGuard<'a, T> {
+         RwLockUpgradableReadGuard::upgrade(guard).wait()
+@@ -1197,7 +1197,7 @@
+     /// let mut writer = RwLockUpgradableReadGuardArc::upgrade_blocking(reader);
+     /// *writer = 2;
+     /// ```
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     #[inline]
+     pub fn upgrade_blocking(guard: Self) -> RwLockWriteGuardArc<T> {
+         RwLockUpgradableReadGuardArc::upgrade(guard).wait()
+--- a/src/semaphore.rs
++++ b/src/semaphore.rs
+@@ -119,7 +119,7 @@
+     /// let s = Semaphore::new(2);
+     /// let guard = s.acquire_blocking();
+     /// ```
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     #[inline]
+     pub fn acquire_blocking(&self) -> SemaphoreGuard<'_> {
+         self.acquire().wait()
+@@ -209,7 +209,7 @@
+     /// let s = Arc::new(Semaphore::new(2));
+     /// let guard = s.acquire_arc_blocking();
+     /// ```
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     #[inline]
+     pub fn acquire_arc_blocking(self: &Arc<Self>) -> SemaphoreGuardArc {
+         self.acquire_arc().wait()
+@@ -243,7 +243,7 @@
+ easy_wrapper! {
+     /// The future returned by [`Semaphore::acquire`].
+     pub struct Acquire<'a>(AcquireInner<'a> => SemaphoreGuard<'a>);
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub(crate) wait();
+ }
+ 
+@@ -296,7 +296,7 @@
+ easy_wrapper! {
+     /// The future returned by [`Semaphore::acquire_arc`].
+     pub struct AcquireArc(AcquireArcInner => SemaphoreGuardArc);
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub(crate) wait();
+ }
+ 
+--- a/src/rwlock/futures.rs
++++ b/src/rwlock/futures.rs
+@@ -16,7 +16,7 @@
+ easy_wrapper! {
+     /// The future returned by [`RwLock::read`].
+     pub struct Read<'a, T: ?Sized>(ReadInner<'a, T> => RwLockReadGuard<'a, T>);
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub(crate) wait();
+ }
+ 
+@@ -71,7 +71,7 @@
+ easy_wrapper! {
+     /// The future returned by [`RwLock::read_arc`].
+     pub struct ReadArc<'a, T>(ReadArcInner<'a, T> => RwLockReadGuardArc<T>);
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub(crate) wait();
+ }
+ 
+@@ -126,7 +126,7 @@
+     pub struct UpgradableRead<'a, T: ?Sized>(
+         UpgradableReadInner<'a, T> => RwLockUpgradableReadGuard<'a, T>
+     );
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub(crate) wait();
+ }
+ 
+@@ -184,7 +184,7 @@
+     pub struct UpgradableReadArc<'a, T: ?Sized>(
+         UpgradableReadArcInner<'a, T> => RwLockUpgradableReadGuardArc<T>
+     );
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub(crate) wait();
+ }
+ 
+@@ -236,7 +236,7 @@
+ easy_wrapper! {
+     /// The future returned by [`RwLock::write`].
+     pub struct Write<'a, T: ?Sized>(WriteInner<'a, T> => RwLockWriteGuard<'a, T>);
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub(crate) wait();
+ }
+ 
+@@ -291,7 +291,7 @@
+ easy_wrapper! {
+     /// The future returned by [`RwLock::write_arc`].
+     pub struct WriteArc<'a, T: ?Sized>(WriteArcInner<'a, T> => RwLockWriteGuardArc<T>);
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub(crate) wait();
+ }
+ 
+@@ -344,7 +344,7 @@
+ easy_wrapper! {
+     /// The future returned by [`RwLockUpgradableReadGuard::upgrade`].
+     pub struct Upgrade<'a, T: ?Sized>(UpgradeInner<'a, T> => RwLockWriteGuard<'a, T>);
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub(crate) wait();
+ }
+ 
+@@ -399,7 +399,7 @@
+ easy_wrapper! {
+     /// The future returned by [`RwLockUpgradableReadGuardArc::upgrade`].
+     pub struct UpgradeArc<T: ?Sized>(UpgradeArcInner<T> => RwLockWriteGuardArc<T>);
+-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
++    #[cfg(all(feature = "std", not(all(target_family = "wasm", not(target_os = "linux")))))]
+     pub(crate) wait();
+ }
+ 

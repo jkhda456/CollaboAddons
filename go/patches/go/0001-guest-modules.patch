@@ -1,0 +1,331 @@
+Go's wasip1/wasm modules as collaboCore guest programs (cmd/link, cmd/internal/obj/wasm).
+
+The guest runs a WebAssembly module whose only imports are linux.syscall (and get_thread_area,
+copy_siginfo) and a shared env.memory with a maximum, entered at _start, with an exported
+__indirect_function_table through which the kernel starts threads, vfork children and signal
+handlers (one i32 argument). So the linker:
+- imports the memory (shared, 64 Ki pages at most) instead of defining it, and exports it and
+  the table;
+- writes the data as passive segments (and a DataCount section), which a synthesized _start
+  (collabo_start) copies into memory with memory.init and drops before calling _rt0_wasm_wasip1:
+  an instance made on the same memory (a vfork child) must not overwrite it with them again;
+- keys the host imports by the symbol called, so raw functions can call one directly.
+cmd/internal/obj/wasm assembles two raw functions outside Go's ABI (no PC_B, the parameter as
+R0, their own locals): runtime.collaboSigtramp (a signal's handler) and syscall.collaboForkChild
+(the vfork child), whose Calls to the import become R_WASMIMPORT relocations.
+
+diff --git a/src/cmd/internal/obj/wasm/wasmobj.go b/src/cmd/internal/obj/wasm/wasmobj.go
+index 9de841d6..9363e27b 100644
+--- a/src/cmd/internal/obj/wasm/wasmobj.go
++++ b/src/cmd/internal/obj/wasm/wasmobj.go
+@@ -1063,6 +1063,18 @@ var notUsePC_B = map[string]bool{
+ 	"memeqbody":               true,
+ 	"memcmp":                  true,
+ 	"memchr":                  true,
++
++	"runtime.collaboSigtramp":  true,
++	"syscall.collaboForkChild": true,
++}
++
++// collaboRaw are collaboCore's raw functions: the guest's kernel calls them through the table
++// with one i32 argument (R0), outside Go's calling convention, so they have no Go stack and
++// no g; their other locals (R1...) are i32, and every Call in them is to a wasm import (the
++// import's wrapper names it), which takes its arguments on the WebAssembly stack.
++var collaboRaw = map[string]uint64{
++	"runtime.collaboSigtramp":  0,
++	"syscall.collaboForkChild": 3,
+ }
+ 
+ func assemble(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
+@@ -1105,6 +1117,12 @@ func assemble(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
+ 	case "wasm_pc_f_loop_export":
+ 		varDecls = []*varDecl{{count: 2, typ: i32}}
+ 		useAssemblyRegMap()
++	case "runtime.collaboSigtramp", "syscall.collaboForkChild":
++		varDecls = []*varDecl{}
++		if n := collaboRaw[s.Name]; n > 0 {
++			varDecls = []*varDecl{{count: n, typ: i32}}
++		}
++		useAssemblyRegMap()
+ 	case "memchr", "memcmp":
+ 		varDecls = []*varDecl{{count: 2, typ: i32}}
+ 		useAssemblyRegMap()
+@@ -1304,6 +1322,9 @@ func assemble(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
+ 				if p.Mark&WasmImport != 0 {
+ 					typ = objabi.R_WASMIMPORT
+ 				}
++				if _, raw := collaboRaw[s.Name]; raw {
++					typ = objabi.R_WASMIMPORT
++				}
+ 				s.AddRel(ctxt, obj.Reloc{
+ 					Type: typ,
+ 					Off:  int32(w.Len()),
+diff --git a/src/cmd/link/internal/wasm/asm.go b/src/cmd/link/internal/wasm/asm.go
+index d8f4a3cd..99619790 100644
+--- a/src/cmd/link/internal/wasm/asm.go
++++ b/src/cmd/link/internal/wasm/asm.go
+@@ -93,8 +93,23 @@ var wasmFuncTypes = map[string]*wasmFuncType{
+ 	"memeqbody":               {Params: []byte{I64, I64, I64}, Results: []byte{I64}},      // a, b, len -> 0/1
+ 	"memcmp":                  {Params: []byte{I32, I32, I32}, Results: []byte{I32}},      // a, b, len -> <0/0/>0
+ 	"memchr":                  {Params: []byte{I32, I32, I32}, Results: []byte{I32}},      // s, c, len -> index
++
++	// collaboCore: functions the guest's kernel calls through the table with one argument, on an
++	// instance of their own (a vfork child) or in the middle of the program (a signal handler).
++	"runtime.collaboSigtramp":  {Params: []byte{I32}}, // signal
++	"syscall.collaboForkChild": {Params: []byte{I32}}, // *forkArgs
+ }
+ 
++// collaboCore's guest runs GOOS=wasip1 programs as its own (wasm32 Linux): their memory is the
++// imported, shared "env"."memory", their data is passive (copied in by _start, so that another
++// instance on the same memory, a vfork child, does not overwrite it), and the kernel reaches
++// functions through the exported table.
++func collabo() bool { return buildcfg.GOOS == "wasip1" }
++
++// collaboMaxPages is the largest memory a guest program may grow to: all of a 32-bit address
++// space.
++const collaboMaxPages = 65536
++
+ func assignAddress(ldr *loader.Loader, sect *sym.Section, n int, s loader.Sym, va uint64, isTramp bool) (*sym.Section, int, uint64) {
+ 	// WebAssembly functions do not live in the same address space as the linear memory.
+ 	// Instead, WebAssembly automatically assigns indices. Imported functions (section "import")
+@@ -163,9 +178,15 @@ func asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+ 		for ri := 0; ri < relocs.Count(); ri++ {
+ 			r := relocs.At(ri)
+ 			if r.Type() == objabi.R_WASMIMPORT {
+-				if wsym := ldr.WasmImportSym(fn); wsym != 0 {
++				// collaboCore: the raw functions (collaboForkChild) call an import directly,
++				// so the import is that of the relocation's target, the import's wrapper.
++				target := r.Sym()
++				if _, ok := hostImportMap[target]; ok {
++					continue
++				}
++				if wsym := ldr.WasmImportSym(target); wsym != 0 {
+ 					wi := readWasmImport(ldr, wsym)
+-					hostImportMap[fn] = int64(len(hostImports))
++					hostImportMap[target] = int64(len(hostImports))
+ 					hostImports = append(hostImports, &wasmFunc{
+ 						Module: wi.Module,
+ 						Name:   wi.Name,
+@@ -237,6 +258,39 @@ func asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+ 		fns[i] = &wasmFunc{Name: name, Type: typ, Code: wfn.Bytes()}
+ 	}
+ 
++	// collaboCore: the entry point copies the data in, then runs Go's.
++	startIndex := -1
++	var segments []*dataSegment
++	if collabo() {
++		segments = dataSegments(true)
++		entry := ldr.Lookup("_rt0_wasm_wasip1", 0)
++		if ctxt.BuildMode == ld.BuildModeCShared {
++			entry = ldr.Lookup("_rt0_wasm_wasip1_lib", 0)
++		}
++		if entry == 0 {
++			ld.Errorf("export symbol _rt0_wasm_wasip1 not defined")
++		}
++		wfn := new(bytes.Buffer)
++		writeUleb128(wfn, 0) // no locals
++		for i, seg := range segments {
++			writeI32Const(wfn, seg.offset)
++			writeI32Const(wfn, 0)
++			writeI32Const(wfn, int32(len(seg.data)))
++			wfn.WriteByte(0xfc) // memory.init
++			writeUleb128(wfn, 8)
++			writeUleb128(wfn, uint64(i))
++			wfn.WriteByte(0x00) // memory 0
++			wfn.WriteByte(0xfc) // data.drop
++			writeUleb128(wfn, 9)
++			writeUleb128(wfn, uint64(i))
++		}
++		wfn.WriteByte(0x10) // call
++		writeUleb128(wfn, uint64(len(hostImports))+uint64(ldr.SymValue(entry)>>16-funcValueOffset))
++		wfn.WriteByte(0x0b) // end
++		startIndex = len(fns)
++		fns = append(fns, &wasmFunc{Name: "collabo_start", Type: lookupType(&wasmFuncType{}, &types), Code: wfn.Bytes()})
++	}
++
+ 	ctxt.Out.Write([]byte{0x00, 0x61, 0x73, 0x6d}) // magic
+ 	ctxt.Out.Write([]byte{0x01, 0x00, 0x00, 0x00}) // version
+ 
+@@ -246,15 +300,28 @@ func asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+ 	}
+ 
+ 	writeTypeSec(ctxt, types)
+-	writeImportSec(ctxt, hostImports)
++	writeImportSec(ctxt, ldr, hostImports)
+ 	writeFunctionSec(ctxt, fns)
+-	writeTableSec(ctxt, fns)
+-	writeMemorySec(ctxt, ldr)
++	tableFns := fns
++	if startIndex >= 0 {
++		tableFns = fns[:startIndex] // the table holds Go's functions (PC_F), not collabo_start
++	}
++	writeTableSec(ctxt, tableFns)
++	if !collabo() {
++		writeMemorySec(ctxt, ldr)
++	}
+ 	writeGlobalSec(ctxt)
+-	writeExportSec(ctxt, ldr, len(hostImports))
+-	writeElementSec(ctxt, uint64(len(hostImports)), uint64(len(fns)))
++	writeExportSec(ctxt, ldr, len(hostImports), startIndex)
++	writeElementSec(ctxt, uint64(len(hostImports)), uint64(len(tableFns)))
++	if collabo() {
++		writeDataCountSec(ctxt, len(segments))
++	}
+ 	writeCodeSec(ctxt, fns)
+-	writeDataSec(ctxt)
++	if collabo() {
++		writeDataSegments(ctxt, segments, true)
++	} else {
++		writeDataSec(ctxt)
++	}
+ 	writeProducerSec(ctxt)
+ 	if !*ld.FlagS {
+ 		writeNameSec(ctxt, len(hostImports), fns)
+@@ -316,10 +383,14 @@ func writeTypeSec(ctxt *ld.Link, types []*wasmFuncType) {
+ 
+ // writeImportSec writes the section that lists the functions that get
+ // imported from the WebAssembly host, usually JavaScript.
+-func writeImportSec(ctxt *ld.Link, hostImports []*wasmFunc) {
++func writeImportSec(ctxt *ld.Link, ldr *loader.Loader, hostImports []*wasmFunc) {
+ 	sizeOffset := writeSecHeader(ctxt, sectionImport)
+ 
+-	writeUleb128(ctxt.Out, uint64(len(hostImports))) // number of imports
++	numImports := len(hostImports)
++	if collabo() {
++		numImports++ // the memory, after the functions (the functions' indices do not change)
++	}
++	writeUleb128(ctxt.Out, uint64(numImports)) // number of imports
+ 	for _, fn := range hostImports {
+ 		if fn.Module != "" {
+ 			writeName(ctxt.Out, fn.Module)
+@@ -330,10 +401,26 @@ func writeImportSec(ctxt *ld.Link, hostImports []*wasmFunc) {
+ 		ctxt.Out.WriteByte(0x00) // func import
+ 		writeUleb128(ctxt.Out, uint64(fn.Type))
+ 	}
++	if collabo() {
++		writeName(ctxt.Out, "env")
++		writeName(ctxt.Out, "memory")
++		ctxt.Out.WriteByte(0x02)                       // memory import
++		ctxt.Out.WriteByte(0x03)                       // shared, with a maximum
++		writeUleb128(ctxt.Out, initialMemoryPages(ldr)) // minimum
++		writeUleb128(ctxt.Out, collaboMaxPages)         // maximum
++	}
+ 
+ 	writeSecSize(ctxt, sizeOffset)
+ }
+ 
++// initialMemoryPages is the memory a program starts with: its data, and 1 MB for runtime init
++// allocating a few pages.
++func initialMemoryPages(ldr *loader.Loader) uint64 {
++	dataEnd := uint64(ldr.SymValue(ldr.Lookup("runtime.end", 0)))
++	const wasmPageSize = 64 << 10 // 64KB
++	return (dataEnd + 1<<20) / wasmPageSize
++}
++
+ // writeFunctionSec writes the section that declares the types of functions.
+ // The bodies of these functions will later be provided in the "code" section.
+ func writeFunctionSec(ctxt *ld.Link, fns []*wasmFunc) {
+@@ -414,12 +501,12 @@ func writeGlobalSec(ctxt *ld.Link) {
+ // writeExportSec writes the section that declares exports.
+ // Exports can be accessed by the WebAssembly host, usually JavaScript.
+ // The wasm_export_* functions and the linear memory get exported.
+-func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int) {
++func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, startIndex int) {
+ 	sizeOffset := writeSecHeader(ctxt, sectionExport)
+ 
+ 	switch buildcfg.GOOS {
+ 	case "wasip1":
+-		writeUleb128(ctxt.Out, uint64(2+len(ldr.WasmExports))) // number of exports
++		writeUleb128(ctxt.Out, uint64(3+len(ldr.WasmExports))) // number of exports
+ 		var entry, entryExpName string
+ 		switch ctxt.BuildMode {
+ 		case ld.BuildModeExe:
+@@ -434,6 +521,9 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int) {
+ 			ld.Errorf("export symbol %s not defined", entry)
+ 		}
+ 		idx := uint32(lenHostImports) + uint32(ldr.SymValue(s)>>16) - funcValueOffset
++		if startIndex >= 0 {
++			idx = uint32(lenHostImports + startIndex) // collabo_start
++		}
+ 		writeName(ctxt.Out, entryExpName)   // the wasi entrypoint
+ 		ctxt.Out.WriteByte(0x00)            // func export
+ 		writeUleb128(ctxt.Out, uint64(idx)) // funcidx
+@@ -446,6 +536,10 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int) {
+ 		writeName(ctxt.Out, "memory") // memory in wasi
+ 		ctxt.Out.WriteByte(0x02)      // mem export
+ 		writeUleb128(ctxt.Out, 0)     // memidx
++		// collaboCore's kernel calls thread entries and signal handlers through the table
++		writeName(ctxt.Out, "__indirect_function_table")
++		ctxt.Out.WriteByte(0x01) // table export
++		writeUleb128(ctxt.Out, 0)
+ 	case "js":
+ 		writeUleb128(ctxt.Out, uint64(4+len(ldr.WasmExports))) // number of exports
+ 		for _, name := range []string{"run", "resume", "getsp"} {
+@@ -510,20 +604,28 @@ func writeCodeSec(ctxt *ld.Link, fns []*wasmFunc) {
+ 
+ // writeDataSec writes the section that provides data that will be used to initialize the linear memory.
+ func writeDataSec(ctxt *ld.Link) {
+-	sizeOffset := writeSecHeader(ctxt, sectionData)
++	writeDataSegments(ctxt, dataSegments(false), false)
++}
+ 
+-	type dataSegment struct {
+-		offset int32
+-		data   []byte
+-	}
++type dataSegment struct {
++	offset int32
++	data   []byte
++}
+ 
++// dataSegments splits the data sections into segments, without the longer runs of zeroes.
++// Passive segments (collaboCore) are each copied by an instruction of their own: fewer, longer.
++func dataSegments(passive bool) []*dataSegment {
+ 	// Omit blocks of zeroes and instead emit data segments with offsets skipping the zeroes.
+ 	// This reduces the size of the WebAssembly binary. We use 8 bytes as an estimate for the
+ 	// overhead of adding a new segment (same as wasm-opt's memory-packing optimization uses).
+-	const segmentOverhead = 8
++	segmentOverhead := int32(8)
+ 
+ 	// Generate at most this many segments. A higher number of segments gets rejected by some WebAssembly runtimes.
+-	const maxNumSegments = 100000
++	maxNumSegments := 100000
++	if passive {
++		segmentOverhead = 64 // the segment, and its memory.init and data.drop
++		maxNumSegments = 20000
++	}
+ 
+ 	var segments []*dataSegment
+ 	for secIndex, ds := range dataSects {
+@@ -569,12 +671,28 @@ func writeDataSec(ctxt *ld.Link) {
+ 			offset += zeroEnd
+ 		}
+ 	}
++	return segments
++}
++
++// writeDataCountSec writes the number of data segments, which memory.init and data.drop need.
++func writeDataCountSec(ctxt *ld.Link, n int) {
++	sizeOffset := writeSecHeader(ctxt, 12) // data count
++	writeUleb128(ctxt.Out, uint64(n))
++	writeSecSize(ctxt, sizeOffset)
++}
++
++func writeDataSegments(ctxt *ld.Link, segments []*dataSegment, passive bool) {
++	sizeOffset := writeSecHeader(ctxt, sectionData)
+ 
+ 	writeUleb128(ctxt.Out, uint64(len(segments))) // number of data entries
+ 	for _, seg := range segments {
+-		writeUleb128(ctxt.Out, 0) // memidx
+-		writeI32Const(ctxt.Out, seg.offset)
+-		ctxt.Out.WriteByte(0x0b) // end
++		if passive {
++			writeUleb128(ctxt.Out, 1) // passive
++		} else {
++			writeUleb128(ctxt.Out, 0) // memidx
++			writeI32Const(ctxt.Out, seg.offset)
++			ctxt.Out.WriteByte(0x0b) // end
++		}
+ 		writeUleb128(ctxt.Out, uint64(len(seg.data)))
+ 		ctxt.Out.Write(seg.data)
+ 	}

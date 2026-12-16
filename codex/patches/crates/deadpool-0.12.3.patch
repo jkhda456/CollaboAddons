@@ -1,0 +1,64 @@
+--- a/src/managed/metrics.rs
++++ b/src/managed/metrics.rs
+@@ -1,14 +1,14 @@
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+ use std::time::{Duration, Instant};
+ 
+ /// Statistics regarding an object returned by the pool
+ #[derive(Clone, Copy, Debug)]
+ #[must_use]
+ pub struct Metrics {
+-    #[cfg(not(target_arch = "wasm32"))]
++    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+     /// The instant when this object was created
+     pub created: Instant,
+-    #[cfg(not(target_arch = "wasm32"))]
++    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+     /// The instant when this object was last used
+     pub recycled: Option<Instant>,
+     /// The number of times the objects was recycled
+@@ -16,12 +16,12 @@
+ }
+ 
+ impl Metrics {
+-    #[cfg(not(target_arch = "wasm32"))]
++    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+     /// Access the age of this object
+     pub fn age(&self) -> Duration {
+         self.created.elapsed()
+     }
+-    #[cfg(not(target_arch = "wasm32"))]
++    #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+     /// Get the time elapsed when this object was last used
+     pub fn last_used(&self) -> Duration {
+         self.recycled.unwrap_or(self.created).elapsed()
+@@ -31,9 +31,9 @@
+ impl Default for Metrics {
+     fn default() -> Self {
+         Self {
+-            #[cfg(not(target_arch = "wasm32"))]
++            #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+             created: Instant::now(),
+-            #[cfg(not(target_arch = "wasm32"))]
++            #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+             recycled: None,
+             recycle_count: 0,
+         }
+--- a/src/managed/pool.rs
++++ b/src/managed/pool.rs
+@@ -1,4 +1,4 @@
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+ use std::time::Instant;
+ use std::{
+     collections::VecDeque,
+@@ -194,7 +194,7 @@
+         }
+ 
+         inner.metrics.recycle_count += 1;
+-        #[cfg(not(target_arch = "wasm32"))]
++        #[cfg(not(all(target_arch = "wasm32", not(target_os = "linux"))))]
+         {
+             inner.metrics.recycled = Some(Instant::now());
+         }

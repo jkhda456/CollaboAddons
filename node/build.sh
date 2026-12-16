@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The node add-on: Node.js v24.21.0 for the guest — Node's own JavaScript library on the QuickJS-ng
 # engine with libuv and C implementations of Node's internal bindings (src/) — plus npm/npx and
-# GNU bash 5.3, packed as out/node.cpio (an overlay: /usr/bin/node, npm, npx, bash).
+# GNU bash 5.3, packed as out/node.cpio (an overlay: /usr/bin/node, npm, npx, bash, and
+# claude-code-node, the installer of the current Claude Code: claude-code-node.sh).
 #
 # Needs the userspace step (musl, compiler-rt: userspace/sysroot) and the python step (OpenSSL,
 # zlib, ncurses for the guest: python/deps). Sources come from the clones beside the tree
@@ -180,7 +181,7 @@ fi
 # it), bash (also as /bin/bash: Claude Code looks there), rg, and the licenses.
 CPIO="$A/out/node.cpio"
 if stage cpio "$CPIO" || [[ "$NODE_WASM" -nt "$CPIO" || "$B/bash/bash.wasm" -nt "$CPIO" \
-                          || "$B/ripgrep/rg.wasm" -nt "$CPIO" ]]; then
+                          || "$B/ripgrep/rg.wasm" -nt "$CPIO" || "$A/claude-code-node.sh" -nt "$CPIO" ]]; then
   rm -rf "$A/out/licenses"; mkdir -p "$A/out/licenses"
   cp "$S/node/LICENSE" "$A/out/licenses/addon-node-node.txt"
   cp "$S/quickjs/LICENSE" "$A/out/licenses/addon-node-quickjs-ng.txt"
@@ -198,6 +199,7 @@ if stage cpio "$CPIO" || [[ "$NODE_WASM" -nt "$CPIO" || "$B/bash/bash.wasm" -nt 
     --link usr/bin/npx=../lib/node_modules/npm/bin/npx-cli.js \
     --file usr/bin/bash="$B/bash/bash.wasm" \
     --link bin/bash=../usr/bin/bash \
-    --file usr/bin/rg="$B/ripgrep/rg.wasm"
+    --file usr/bin/rg="$B/ripgrep/rg.wasm" \
+    --file usr/bin/claude-code-node="$A/claude-code-node.sh"
 fi
 ls -l "$CPIO" "$NODE_WASM"

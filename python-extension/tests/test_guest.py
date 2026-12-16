@@ -3,7 +3,8 @@
 shared libraries in site-packages (dlopen); each tests/checks/<check>.py prints, in the guest,
 exactly what it prints with the packages' own wheels from PyPI (tests/expected/<check>.out, from
 tests/reference.py); pip sees the packages; their console scripts run (mcp's says what it lacks,
-its cli extra, as when pip installs mcp); the modules in threads
+its cli extra, as when pip installs mcp); maturin's program and backend (with the rust add-on, when
+it is there: a PyO3 project built); the modules in threads
 (a thread that exists before a module is loaded must load it too); the known differences from the
 wheels (no raqm text shaping, no floating-point exception flags from the hardware) are what they
 are. Run by tests/run.sh.
@@ -15,6 +16,7 @@ import difflib
 import shlex
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -31,7 +33,7 @@ RT = os.environ.get("COLLABO_RUNTIME") or os.path.join(ROOT, "dist/runtime/colla
 ENGINE = os.environ.get("PYEXT_ENGINE") or os.path.join(RT, "bin/collabo-core-engine")
 CPIO = os.environ.get("PYEXT_CPIO") or os.path.join(A, "out/python-extension.cpio")
 CHECKS = ["numpy_check", "pillow_check", "lief_check", "lxml_check", "cffi_check", "cryptography_check", "rpds_check",
-          "mcp_check", "unicorn_check"]
+          "mcp_check", "unicorn_check", "maturin_check"]
 # the extension modules each package has, as shared libraries in site-packages
 MODULES = {
     "numpy": ["numpy._core._multiarray_umath", "numpy.linalg._umath_linalg", "numpy.linalg.lapack_lite",
@@ -54,15 +56,15 @@ VERSIONS = {"numpy": "2.5.4", "pillow": "12.3.0", "lief": "1.0.0", "lxml": "6.1.
             "cryptography": "50.0.2", "rpds-py": "2026.9.1", "mcp": "2.3.0", "mcp-types": "2.3.0", "jsonschema": "4.26.0",
             "jsonschema-specifications": "2025.9.1", "referencing": "0.37.0", "attrs": "26.1.0", "opentelemetry-api": "1.45.1",
             "pyjwt": "2.15.1", "python-multipart": "0.0.32", "sse-starlette": "3.5.0", "starlette": "1.9.0", "uvicorn": "0.54.0",
-            "click": "8.5.0", "unicorn": "2.1.4"}
+            "click": "8.5.0", "unicorn": "2.1.4", "maturin": "1.16.0"}
 # unicorn's versions the add-on carries as wheels (packages/unicorn: one per minor line), each checked
 # as installed by pip against its own PyPI wheel's output (expected/unicorn_check-<version>.out;
 # the installed one's is expected/unicorn_check.out)
 UNICORN_WHEELS = ["1.0.3", "2.0.1.post1", "2.1.4"]
 # the shims in /usr/share/python-wheels (tools/make-shims.py): the compiled packages without a wheel
 # of their own, the add-on's and the Python image's (whose versions the guest's own pip reports)
-SHIMS = ["numpy", "pillow", "lief", "lxml", "cryptography", "rpds-py", "pydantic-core", "jiter"]
-ONLY_BINARY = "global.only-binary='unicorn,numpy,pillow,lief,lxml,cryptography,rpds-py,pydantic-core,jiter'"
+SHIMS = ["numpy", "pillow", "lief", "lxml", "cryptography", "rpds-py", "pydantic-core", "jiter", "maturin"]
+ONLY_BINARY = "global.only-binary='unicorn,numpy,pillow,lief,lxml,cryptography,rpds-py,pydantic-core,jiter,maturin'"
 
 fails = []
 
@@ -73,21 +75,31 @@ def check(name, ok, detail=""):
         fails.append(name)
 
 
+# the rust add-on (its cargo and rustc), for maturin's builds; checked when it is there (built
+# elsewhere: addons/rust/out), or PYEXT_RUST names its out folder
+RUST = os.environ.get("PYEXT_RUST") or os.path.join(ROOT, "addons/rust/out")
+
+
 def addon_dir():
     d = tempfile.mkdtemp(prefix="pyext-addon-")
     os.symlink(os.path.abspath(CPIO), os.path.join(d, "python-extension.cpio"))
     shutil.copyfile(os.path.join(A, "addon.json"), os.path.join(d, "python-extension.json"))
+    if os.path.exists(os.path.join(RUST, "rust.cpio")):
+        os.symlink(os.path.abspath(os.path.join(RUST, "rust.cpio")), os.path.join(d, "rust.cpio"))
+        shutil.copyfile(os.path.join(RUST, "rust.json"), os.path.join(d, "rust.json"))
     return d
 
 
 ADDONS = addon_dir()
 
 
-def guest(command, timeout=900, mount=None):
-    """Runs `command` (sh) in a fresh guest with the add-on, tests/ at /work (and mount = (host
-    directory, guest path) too), in /work/samples; returns (status, stdout, stderr after the boot
-    messages)."""
+def guest(command, timeout=900, mount=None, addons=()):
+    """Runs `command` (sh) in a fresh guest with the add-on (and `addons`, others in ADDONS), tests/
+    at /work (and mount = (host directory, guest path) too), in /work/samples; returns (status,
+    stdout, stderr after the boot messages)."""
     more = ["--mount", f"{mount[0]}:{mount[1]}"] if mount else []
+    for name in addons:
+        more += ["--addon", name]
     argv = [ENGINE, "exec", "--kernel", f"{RT}/app/images/vmlinux.wasm", "--initramfs", f"{RT}/app/images/initramfs.cpio",
             "--python-image", f"{RT}/app/images/python.cpio", "--addon-dir", ADDONS, "--addon", "python-extension",
             "--mount", f"{T}:/work", *more, "--cwd", "/work/samples", "--", "/bin/sh", "-c", command]
@@ -504,6 +516,83 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
     """)
     check("the system's numpy replaced by its shim (pip --force-reinstall) still works, from the boot image",
           "replaced 6 /run/collabo/images/usr/lib/python3.13/site-packages/numpy/__init__.py True" in out, out + err)
+
+    # maturin (packages/maturin): the program in /usr/bin and its PEP 517 backend; RECORD names a
+    # package's scripts where the guest has them (pip show, pip uninstall); in an environment its
+    # shim's launcher runs the system's program; without cargo (no rust add-on here) pip's build says
+    # that Rust must be the system's, instead of asking for puccinialin to download rustup
+    rc, out, err = guest(r"""
+        maturin --version; python3 -m maturin --version
+        python3 -m pip show -f maturin 2>/dev/null | grep -E 'bin/maturin$' | sed 's/^ */record /'
+        python3 -m pip show -f mcp 2>/dev/null | grep -E 'bin/mcp$' | sed 's/^ */record /'
+        python3 -m venv /tmp/m
+        /tmp/m/bin/pip install -q --no-index maturin > /tmp/pip.log 2>&1 || tail -3 /tmp/pip.log
+        echo "venv $(/tmp/m/bin/maturin --version) $(head -c 9 /tmp/m/bin/maturin)"
+        /tmp/m/bin/python -m maturin --version | sed 's/^/venv-module /'
+        maturin completions bash > /tmp/c.sh; echo "completions $? $(grep -c maturin /tmp/c.sh)"
+        maturin new -b pyo3 --name demo /tmp/demo > /dev/null 2>&1
+        cd /tmp/demo && python3 -m pip wheel --no-index -w /tmp/out . > /tmp/pipw.log 2>&1; echo "wheel status $?"
+        echo "puccinialin $(grep -c puccinialin /tmp/pipw.log)"
+        grep -o 'rustup has no toolchain for this platform (Linux on WebAssembly, linux-wasm)' /tmp/pipw.log
+        python3 -m pip install -q --no-index --force-reinstall --no-deps maturin > /tmp/pip.log 2>&1 || tail -3 /tmp/pip.log
+        echo "replaced $(maturin --version) $(head -c 9 /usr/bin/maturin)"
+    """)
+    v = VERSIONS["maturin"]
+    check("maturin: the program (/usr/bin/maturin) and python3 -m maturin", f"maturin {v}\nmaturin {v}\n" in out, out + err)
+    check("RECORD names scripts where the guest has them: maturin's program, mcp's console script",
+          "record ../../../bin/maturin" in out and "record ../../../bin/mcp" in out, out + err)
+    check("in a virtual environment, maturin's shim: a launcher that runs the system's program",
+          f"venv maturin {v} #!/bin/sh" in out and f"venv-module maturin {v}" in out, out + err)
+    check("maturin completions (cli-completion)", re.search(r"^completions 0 [1-9]", out, re.M) is not None, out + err)
+    check("without cargo: pip's build of a maturin project says Rust must be the system's, no rustup download",
+          "wheel status 1" in out and "puccinialin 0" in out
+          and "rustup has no toolchain for this platform (Linux on WebAssembly, linux-wasm)" in out, out + err)
+    check("the system's maturin replaced by its shim (pip --force-reinstall) still runs: the boot image's program",
+          f"replaced maturin {v} #!/bin/sh" in out, out + err)
+
+    # with the rust add-on's cargo and rustc: a PyO3 project built by pip (maturin from the wheels, in
+    # the build's isolated environment), by `maturin build` (a linux_wasm wheel), `maturin develop`,
+    # `maturin sdist`; the module runs, and starts a process. pyo3's crates come from crates.io
+    # (the guest's network)
+    if os.path.exists(os.path.join(ADDONS, "rust.cpio")):
+        cargo_toml = ('[package]\nname = "hello_maturin"\nversion = "0.1.0"\nedition = "2021"\n\n[lib]\nname = "hello_maturin"\n'
+                      'crate-type = ["cdylib"]\n\n[dependencies]\npyo3 = { version = "0.29", features = ["extension-module", "abi3-py310"] }\n')
+        pyproject = ('[build-system]\nrequires = ["maturin>=1,<2"]\nbuild-backend = "maturin"\n\n[project]\nname = "hello-maturin"\n'
+                     'version = "0.1.0"\nrequires-python = ">=3.10"\n')
+        lib_rs = ('use pyo3::prelude::*;\n\n#[pyfunction]\nfn add(a: i64, b: i64) -> i64 { a + b }\n\n#[pyfunction]\n'
+                  'fn spawn_echo() -> PyResult<String> {\n    let out = std::process::Command::new("echo").arg("child-ok").output()?;\n'
+                  '    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())\n}\n\n#[pymodule]\n'
+                  'fn hello_maturin(m: &Bound<\'_, PyModule>) -> PyResult<()> {\n    m.add_function(wrap_pyfunction!(add, m)?)?;\n'
+                  '    m.add_function(wrap_pyfunction!(spawn_echo, m)?)?;\n    Ok(())\n}\n')
+        start = time.time()
+        rc, out, err = guest(f"""
+            export CARGO_HOME=/tmp/cargo
+            mkdir -p /tmp/hello/src
+            printf '%s' {shlex.quote(cargo_toml)} > /tmp/hello/Cargo.toml
+            printf '%s' {shlex.quote(pyproject)} > /tmp/hello/pyproject.toml
+            printf '%s' {shlex.quote(lib_rs)} > /tmp/hello/src/lib.rs
+            python3 -m venv /tmp/r
+            /tmp/r/bin/pip install --no-index /tmp/hello > /tmp/pip.log 2>&1; echo "pip status $?"
+            grep -E 'Created wheel|Successfully installed' /tmp/pip.log
+            /tmp/r/bin/python -c 'import hello_maturin as h; print("pip-built", h.add(2, 3), h.spawn_echo())'
+            cd /tmp/hello
+            maturin build --release -o /tmp/dist > /tmp/build.log 2>&1; echo "build status $?"
+            maturin sdist -o /tmp/dist > /tmp/sdist.log 2>&1; echo "sdist status $?"; ls /tmp/dist
+            VIRTUAL_ENV=/tmp/r PATH=/tmp/r/bin:$PATH maturin develop > /tmp/dev.log 2>&1; echo "develop status $?"
+            /tmp/r/bin/python -c 'import hello_maturin as h, importlib.metadata as md; print("develop", h.add(1, 1), md.version("hello-maturin"))'
+            tail -5 /tmp/build.log /tmp/dev.log
+        """, timeout=3600, addons=("rust",))
+        print(f"  (with the rust add-on: pip, build, sdist and develop of a PyO3 project: {time.time() - start:.0f} s)")
+        check("with the rust add-on: pip builds a PyO3 project with maturin (its isolated environment), and it runs",
+              "pip status 0" in out and "Created wheel for hello-maturin: filename=hello_maturin-0.1.0-cp310-abi3-linux_wasm.whl" in out
+              and "pip-built 5 child-ok" in out, out[-3000:] + err[-2000:])
+        check("maturin build: a linux_wasm wheel; maturin sdist",
+              "build status 0" in out and "sdist status 0" in out and "hello_maturin-0.1.0-cp310-abi3-linux_wasm.whl" in out
+              and "hello_maturin-0.1.0.tar.gz" in out, out[-3000:] + err[-2000:])
+        check("maturin develop in a virtual environment", "develop status 0" in out and "develop 2 0.1.0" in out,
+              out[-3000:] + err[-2000:])
+    else:
+        print(f"  (no rust add-on in {RUST}: maturin's builds not checked)")
 
     # CONFIG_SITE (site-packages/collabo-config-site.pth): what a build Python starts runs configure
     # with, when build-tools' config.site is there (not in this guest: made here), and never over a

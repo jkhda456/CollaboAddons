@@ -1,0 +1,54 @@
+--- a/codex-rs/config/src/loader/mod.rs
++++ b/codex-rs/config/src/loader/mod.rs
+@@ -184,7 +184,8 @@
+         )
+     } else {
+         let file = AbsolutePathBuf::from_absolute_path(std::env::current_exe()?)?;
+-        let raw_toml = include_str!("../../defaults.toml");
++        // collaboCore: in the sandbox's guest, with the guest's defaults and the app's settings.
++        let raw_toml = &*codex_collabo::settings::packaged_defaults(include_str!("../../defaults.toml"));
+         let config = toml::from_str(raw_toml).map_err(|error| {
+             io::Error::new(
+                 io::ErrorKind::InvalidData,
+--- a/codex-rs/login/src/auth/manager.rs
++++ b/codex-rs/login/src/auth/manager.rs
+@@ -1571,7 +1571,7 @@
+     );
+     let auth_dot_json = match storage.load()? {
+         Some(auth) => auth,
+-        None => return Ok(None),
++        None => return Ok(collabo_fallback_auth(allowed_login_methods)),
+     };
+     if !auth_mode_is_allowed(allowed_login_methods, auth_dot_json.resolved_mode()) {
+         return Ok(None);
+@@ -1596,6 +1596,16 @@
+     Ok(Some(auth))
+ }
+ 
++/// collaboCore: in the sandbox's guest, with no credentials stored, the app's API key: the host
++/// adds it to requests, replacing the placeholder codex sends (or, for a plain-http server, the
++/// engine left it in the add-on's settings).
++fn collabo_fallback_auth(allowed_login_methods: Option<&[ForcedLoginMethod]>) -> Option<CodexAuth> {
++    if !auth_mode_is_allowed(allowed_login_methods, AuthMode::ApiKey) {
++        return None;
++    }
++    codex_collabo::settings::fallback_api_key().map(|key| CodexAuth::from_api_key(&key))
++}
++
+ // Persist refreshed tokens into auth storage and update last_refresh.
+ fn persist_tokens(
+     storage: &Arc<dyn AuthStorageBackend>,
+--- a/codex-rs/utils/home-dir/src/lib.rs
++++ b/codex-rs/utils/home-dir/src/lib.rs
+@@ -13,7 +13,10 @@
+ pub fn find_codex_home() -> std::io::Result<AbsolutePathBuf> {
+     let codex_home_env = std::env::var("CODEX_HOME")
+         .ok()
+-        .filter(|val| !val.is_empty());
++        .filter(|val| !val.is_empty())
++        // collaboCore: the app's `home` setting, e.g. a mounted folder, so that a sign-in and
++        // the sessions outlive the sandbox.
++        .or_else(codex_collabo::settings::codex_home);
+     find_codex_home_from_env(codex_home_env.as_deref())
+ }
+ 

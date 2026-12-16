@@ -1,6 +1,6 @@
 {
   "name": "node",
-  "description": "node: Node.js 24 in the guest (Node's own lib/ on QuickJS), with npm, npx, bash and ripgrep, for JavaScript programs and npm packages such as the official Claude Code",
+  "description": "node: Node.js 24 (on QuickJS) with npm, npx, bash and rg, for JavaScript programs and npm packages",
   "apiKey": {
     "selector": "provider",
     "default": "anthropic",

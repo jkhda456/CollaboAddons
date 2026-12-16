@@ -1,0 +1,49 @@
+--- a/codex-rs/tui/src/history_cell/session.rs
++++ b/codex-rs/tui/src/history_cell/session.rs
+@@ -42,11 +42,16 @@
+ 
+ /// Brand title shared by the session header and the status card; each owns its own indentation.
+ pub(crate) fn codex_title(version: &str) -> Vec<Span<'static>> {
+-    vec![
++    let mut title = vec![
+         ">_ ".fg(accent_color()),
+         "OpenAI Codex".bold(),
+         format!(" (v{version})").dim(),
+-    ]
++    ];
++    // collaboCore: this build is not OpenAI's.
++    if codex_collabo::in_guest() {
++        title.push(format!(" · {}", codex_collabo::PORT_NOTICE).fg(accent_color()));
++    }
++    title
+ }
+ 
+ #[derive(Debug)]
+@@ -362,7 +367,11 @@
+ 
+     fn raw_lines(&self) -> Vec<Line<'static>> {
+         let mut lines = vec![
+-            Line::from(format!("OpenAI Codex (v{})", self.version)),
++            Line::from(if codex_collabo::in_guest() {
++                format!("OpenAI Codex (v{}) · {}", self.version, codex_collabo::PORT_NOTICE)
++            } else {
++                format!("OpenAI Codex (v{})", self.version)
++            }),
+             Line::from(format!(
+                 "model: {}{}",
+                 self.model,
+--- a/codex-rs/exec/src/event_processor_with_human_output.rs
++++ b/codex-rs/exec/src/event_processor_with_human_output.rs
+@@ -216,7 +216,11 @@
+         session_configured_event: &SessionConfiguredEvent,
+     ) {
+         const VERSION: &str = env!("CARGO_PKG_VERSION");
+-        eprintln!("OpenAI Codex v{VERSION}\n--------");
++        if codex_collabo::in_guest() {
++            eprintln!("OpenAI Codex v{VERSION} ({})\n--------", codex_collabo::PORT_NOTICE);
++        } else {
++            eprintln!("OpenAI Codex v{VERSION}\n--------");
++        }
+         for (key, value) in config_summary_entries(config, session_configured_event) {
+             eprintln!("{} {}", format!("{key}:").style(self.bold), value);
+         }

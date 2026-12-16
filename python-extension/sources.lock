@@ -68,6 +68,10 @@ unicorn       https://files.pythonhosted.org/packages/b2/1b/b4248aa8422e86de690c
 unicorn-2.0.1.post1 https://files.pythonhosted.org/packages/64/c7/1a571a06adda2a9802e21d84398c5547761cb28b22f59a2c5db62bf23887/unicorn-2.0.1.post1.tar.gz 7fc69523eb83b4c8abc7cb4410ca21875e066c34b7afe998f59481e830d28e56
 unicorn-1.0.3 https://files.pythonhosted.org/packages/6c/64/18ebc847dd261ea1742640e87bbd5d78ed1934d7a9b76fb2f93b9908dd9f/unicorn-1.0.3.tar.gz      08fd3616de4ad97ffcbddd3c40d3afb0bd789956b5a1e8905be90042b9706541
 
+# packages/maturin: its sdist (the same files as its GitHub tag v1.16.0, and PKG-INFO): the Rust program and
+# its PEP 517 backend; the crates its Cargo.lock pins come from crates.io (cargo checks them)
+maturin       https://files.pythonhosted.org/packages/bd/71/eb078174335ff30bde1be2ad54fb6256db4b160eb3efa81163fa30f8c814/maturin-1.16.0.tar.gz        13e69ca12542999d8c5467131de72a49bb76e4c284b9a45c5783df7c0fcb3a8a
+
 # packages/cryptography
 cryptography  https://files.pythonhosted.org/packages/9d/af/182eb91b0df3fe75c4d9f26fe70684569566745f6ba7e5c9c73a862c5252/cryptography-50.0.2.tar.gz     7b46165bb56eb4704e2eaaf86f3c940d19154535d9b0ca7d6d590b04060e00d5
 openssl       https://github.com/openssl/openssl/releases/download/openssl-4.0.3/openssl-4.0.3.tar.gz                                                325b5c806167c13b40b1ffeadfe0248197c00eccc4cf123ec1e28d2d2fd216d9

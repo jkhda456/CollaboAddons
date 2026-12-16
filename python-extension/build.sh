@@ -3,8 +3,9 @@
 # as shared libraries its CPython loads with dlopen (WebAssembly side modules, which the C
 # library's dlopen and the engine's dylink imports load: addons/mod), their Python halves beside
 # them in site-packages — numpy, Pillow, LIEF, lxml, cffi (and pycparser), cryptography, rpds-py and
-# unicorn so far, and mcp (the MCP SDK, pure Python, with what it needs); one folder each in packages/ (packages/README.md: what a package's build.sh does, and how to add
-# one). Packed as out/python-extension.cpio, an overlay over python.cpio: the packages in
+# unicorn so far, and mcp (the MCP SDK, pure Python, with what it needs), and maturin (the build backend
+# of the packages in Rust: a program, /usr/bin/maturin); one folder each in packages/ (packages/README.md:
+# what a package's build.sh does, and how to add one). Packed as out/python-extension.cpio, an overlay over python.cpio: the packages in
 # /usr/lib/python3.13/site-packages, their console scripts in /usr/bin, and wheels of some of them
 # (cffi's versions, pycparser, unicorn's versions) in /usr/share/python-wheels, where /etc/pip.conf
 # has pip look for what a build's isolated environment or a package's pin needs, and there shims
@@ -24,7 +25,8 @@
 #   addons/python-extension/build.sh [PACKAGE...]   the packages to put in (default: all, in PACKAGES order)
 #   FORCE=stage[,stage]    redo those stages: libcxx host rust-std <package> <package>-src
 #                          fpcast-<package> install ctypes wheels shims dev cpio (the other versions'
-#                          of cffi and unicorn: cffi-1.17.1 ..., unicorn-1.0.3 unicorn-1.0.3-src ...)
+#                          of cffi and unicorn: cffi-1.17.1 ..., unicorn-1.0.3 unicorn-1.0.3-src ...;
+#                          maturin's: maturin-src maturin)
 #   JOBS=N
 set -euo pipefail
 PYEXT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -44,8 +46,8 @@ export PYEXT ROOT B DL JOBS FORCE CMAKE NINJA HOSTPY
 # shellcheck source=tools/lib.sh
 source "$PYEXT/tools/lib.sh"
 
-PACKAGES=(numpy pillow lief lxml pycparser cffi cryptography rpds-py mcp unicorn)
-RUST=(cryptography rpds-py)   # those with Rust in them (and so Rust's standard library: its license)
+PACKAGES=(numpy pillow lief lxml pycparser cffi cryptography rpds-py mcp unicorn maturin)
+RUST=(cryptography rpds-py maturin)   # those with Rust in them (and so Rust's standard library: its license)
 # those carried as wheels too, for pip in the guest (stage wheels): cffi and unicorn, whose sdists
 # from PyPI cannot build here (each with versions of its earlier minor lines, for what pins them),
 # and pycparser, which cffi needs (so pip has both without the network)

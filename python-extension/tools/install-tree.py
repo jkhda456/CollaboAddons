@@ -13,7 +13,9 @@ Each is checked to be that, and to link: everything it imports is the interprete
 weak — what the guest's dlopen would otherwise report as an undefined symbol. Per distribution:
 
   * every file goes to SITE as it is, .py files byte-compiled beside them;
-  * console scripts (entry_points.txt) become launchers in BIN, as pip writes them;
+  * console scripts (entry_points.txt) become launchers in BIN, as pip writes them, and the files a
+    wheel carries as scripts (<name>-<version>.data/scripts: maturin's program) go to BIN as they are;
+    RECORD names them where the guest has them (../../../bin/NAME from site-packages, /usr/bin);
   * INSTALLER and RECORD complete the .dist-info, so pip sees an ordinary installed distribution.
 """
 import base64
@@ -29,6 +31,7 @@ import sys
 
 PYTHON = "/usr/bin/python3.13"
 GUEST_SITE = "/usr/lib/python3.13/site-packages"
+GUEST_BIN = "/usr/bin"
 
 
 def record_hash(data):
@@ -163,11 +166,27 @@ def install(package, site, bindir, interpreter):
         install_dist(package, info, files, site, bindir, interpreter)
 
 
+def guest_script(name):
+    """A script's path in RECORD: relative to the guest's site-packages, as pip writes it there."""
+    return os.path.relpath(os.path.join(GUEST_BIN, name), GUEST_SITE)
+
+
 def install_dist(package, info, files, site, bindir, interpreter):
-    written = {}  # path relative to SITE -> bytes, for RECORD
+    written = {}  # path relative to SITE (scripts: to the guest's site-packages) -> bytes, for RECORD
     count = 0
+    data = info[:-len(".dist-info")] + ".data/"
     for rel in files:
         src = os.path.join(package, rel)
+        if rel.startswith(data):
+            # a wheel's scripts, which pip puts in the scripts directory (no others here)
+            kind, _, name = rel[len(data):].partition("/")
+            if kind != "scripts" or not name or "/" in name:
+                sys.exit(f"{src}: only <name>-<version>.data/scripts/<file> is installed (to BIN)")
+            dest = os.path.join(bindir, name)
+            shutil.copyfile(src, dest)
+            os.chmod(dest, 0o755)
+            written[guest_script(name)] = open(src, "rb").read()
+            continue
         # (and a library loaded by its file name, libunicorn.so.2: a module's, through ctypes)
         if rel.endswith(".so") or re.search(r"\.so\.\d+$", rel):
             with open(src, "rb") as f:
@@ -203,7 +222,7 @@ def install_dist(package, info, files, site, bindir, interpreter):
             with open(path, "wb") as f:
                 f.write(body)
             os.chmod(path, 0o755)
-            written[os.path.relpath(path, site)] = body
+            written[guest_script(script)] = body
 
     # Byte-compile like pip; unchecked-hash because the image's timestamps are not the sources'.
     for rel in list(written):

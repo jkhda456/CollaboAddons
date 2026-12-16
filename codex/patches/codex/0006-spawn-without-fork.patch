@@ -1,0 +1,226 @@
+--- a/codex-rs/utils/pty/src/child_command.rs
++++ b/codex-rs/utils/pty/src/child_command.rs
+@@ -89,6 +89,10 @@
+     pub(crate) stderr_file: Option<std::os::fd::OwnedFd>,
+     #[cfg(unix)]
+     pub(crate) arg0: Option<OsString>,
++    /// collaboCore: the terminal the child opens as its standard input, which makes it the
++    /// controlling terminal of the session it leads (no fork in the guest to set one up in).
++    #[cfg(target_arch = "wasm32")]
++    pub(crate) terminal: Option<std::ffi::CString>,
+ }
+ 
+ impl Command {
+@@ -122,6 +126,8 @@
+             stderr_file: None,
+             #[cfg(unix)]
+             arg0: None,
++            #[cfg(target_arch = "wasm32")]
++            terminal: None,
+         }
+     }
+ 
+@@ -274,9 +280,12 @@
+                 || self.fallback == SpawnFallback::ReturnError
+                 || matches!(self.process_mode, ProcessMode::NewSession)
+                 || !self.inherited_fds.is_empty();
+-            #[cfg(target_os = "linux")]
++            #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+             let use_native =
+                 matches!(self.process_mode, ProcessMode::NewSession) && self.parent_pid.is_none();
++            // collaboCore: the guest has no fork(), so every child starts with posix_spawn.
++            #[cfg(target_arch = "wasm32")]
++            let use_native = true;
+             if use_native
+                 && !program.is_empty()
+                 && let Some(child) = crate::child::posix::NativeChild::spawn(&self)?
+@@ -290,7 +299,14 @@
+             #[cfg(unix)]
+             ChildStdin::File(fd) => TokioStdio::from(fd),
+         });
+-        #[cfg(unix)]
++        // collaboCore: std starts a child with posix_spawn only when nothing has to run in it
++        // before exec, and forks otherwise, which the guest cannot: a session becomes a process
++        // group, and there is no parent-death signal.
++        #[cfg(target_arch = "wasm32")]
++        if matches!(self.process_mode, ProcessMode::NewSession) {
++            self.inner.process_group(/*pgroup*/ 0);
++        }
++        #[cfg(all(unix, not(target_arch = "wasm32")))]
+         {
+             let new_session = matches!(self.process_mode, ProcessMode::NewSession);
+             let explicit_fds = self.descriptor_policy == DescriptorPolicy::Explicit;
+--- a/codex-rs/utils/pty/src/posix_child.rs
++++ b/codex-rs/utils/pty/src/posix_child.rs
+@@ -59,7 +59,9 @@
+     /// Returns `Ok(None)` when native setup is unsupported or execution needs the
+     /// caller's compatibility fallback.
+     pub(crate) fn spawn(request: &crate::Command) -> io::Result<Option<crate::Child>> {
+-        #[cfg(target_os = "linux")]
++        // collaboCore: in the guest there is no fallback that could close the others (it would
++        // fork); descriptors codex opens are close-on-exec anyway.
++        #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+         if request.descriptor_policy != crate::DescriptorPolicy::Inherit {
+             return Ok(None);
+         }
+@@ -177,7 +179,26 @@
+             if let Some(cwd) = &cwd {
+                 cvt(addchdir(&mut actions.0, cwd.as_ptr()))?;
+             }
++            // collaboCore: a child of a terminal opens it as its standard input, after
++            // POSIX_SPAWN_SETSID made it a session leader, which makes it the session's
++            // controlling terminal (TIOCSCTTY would need code of ours in the child).
++            #[cfg(target_arch = "wasm32")]
++            let terminal = request.terminal.as_ref();
++            #[cfg(not(target_arch = "wasm32"))]
++            let terminal: Option<&CString> = None;
++            if let Some(terminal) = terminal {
++                cvt(libc::posix_spawn_file_actions_addopen(
++                    &mut actions.0,
++                    libc::STDIN_FILENO,
++                    terminal.as_ptr(),
++                    libc::O_RDWR,
++                    0,
++                ))?;
++            }
+             for (target, source) in child_fds.iter().enumerate() {
++                if terminal.is_some() && target == 0 {
++                    continue;
++                }
+                 cvt(libc::posix_spawn_file_actions_adddup2(
+                     &mut actions.0,
+                     source.as_raw_fd(),
+@@ -211,6 +232,17 @@
+             let mut defaults = std::mem::zeroed();
+             cvt_errno(libc::sigemptyset(&mut defaults))?;
+             cvt_errno(libc::sigaddset(&mut defaults, libc::SIGPIPE))?;
++            // collaboCore: what configure_child_terminal does for a terminal's child elsewhere.
++            let mut mask_flag = 0;
++            if terminal.is_some() {
++                for signal in [libc::SIGCHLD, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGALRM] {
++                    cvt_errno(libc::sigaddset(&mut defaults, signal))?;
++                }
++                let mut empty = std::mem::zeroed();
++                cvt_errno(libc::sigemptyset(&mut empty))?;
++                cvt(libc::posix_spawnattr_setsigmask(&mut attrs.0, &empty))?;
++                mask_flag = libc::POSIX_SPAWN_SETSIGMASK;
++            }
+             cvt(libc::posix_spawnattr_setsigdefault(&mut attrs.0, &defaults))?;
+             #[cfg(target_os = "macos")]
+             let descriptor_flags = match request.descriptor_policy {
+@@ -221,7 +253,7 @@
+             let descriptor_flags = 0;
+             let result = libc::posix_spawnattr_setflags(
+                 &mut attrs.0,
+-                (group_flags | descriptor_flags | libc::POSIX_SPAWN_SETSIGDEF) as _,
++                (group_flags | descriptor_flags | mask_flag | libc::POSIX_SPAWN_SETSIGDEF) as _,
+             );
+             // Unsupported attributes fail before posix_spawn can select its fallback.
+             if result == libc::EINVAL && request.fallback == crate::SpawnFallback::Compatible {
+@@ -281,8 +313,10 @@
+                 result
+             }
+         };
+-        // Retain Command's shell fallback and exact PATH search errors.
+-        if request.fallback == crate::SpawnFallback::Compatible
++        // Retain Command's shell fallback and exact PATH search errors. (collaboCore: not in the
++        // guest, where the fallback would have to fork: the error stands.)
++        if !cfg!(target_arch = "wasm32")
++            && request.fallback == crate::SpawnFallback::Compatible
+             && (result == libc::ENOEXEC
+                 || (search_path && result != 0)
+                 || (matches!(request.process_mode, crate::ProcessMode::NewSession)
+--- a/codex-rs/utils/pty/src/pty.rs
++++ b/codex-rs/utils/pty/src/pty.rs
+@@ -160,6 +160,9 @@
+     #[cfg(not(unix))]
+     let _ = inherited_fds;
+ 
++    // collaboCore: in the guest every terminal child starts with posix_spawn (see below).
++    #[cfg(target_arch = "wasm32")]
++    return spawn_process_preserving_fds(program, args, cwd, env, arg0, size, inherited_fds).await;
+     #[cfg(target_os = "linux")]
+     if crate::spawn_helper::is_available()
+         && inherited_fds.as_slice().is_empty()
+@@ -345,7 +348,32 @@
+         builder.env_clear();
+         builder.get_shell()
+     });
+-    #[cfg(target_os = "linux")]
++    // collaboCore: no fork() in the guest, so no pre-exec setup and no setup helper (another
++    // start of this large program for every command): posix_spawn makes the child a session
++    // leader, and its opening the terminal as standard input makes that its controlling one.
++    #[cfg(target_arch = "wasm32")]
++    let mut child = {
++        let mut command = crate::Command::new(program);
++        if let Some(shell) = &default_shell {
++            command.env("SHELL", shell);
++        }
++        command
++            .args(args)
++            .current_dir(cwd)
++            .envs(env)
++            .drop_policy(crate::child_command::ChildDropPolicy::ReapOnly)
++            .process_mode(crate::ProcessMode::NewSession)
++            .inherit_fds(inherited_fds)
++            .stdin(crate::ChildStdin::Null);
++        if let Some(arg0) = arg0 {
++            command.arg0(arg0);
++        }
++        command.terminal = Some(terminal_path(master.as_raw_fd())?);
++        command.stdout_file = Some(slave.try_clone()?.into());
++        command.stderr_file = Some(slave.try_clone()?.into());
++        command.spawn()?
++    };
++    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+     let mut child = {
+         let mut command = crate::Command::new(program);
+         if let Some(shell) = &default_shell {
+@@ -639,6 +667,19 @@
+     }
+ }
+ 
++/// collaboCore: the path of a pseudo-terminal's other end, which its child opens.
++#[cfg(target_arch = "wasm32")]
++fn terminal_path(master: RawFd) -> Result<std::ffi::CString> {
++    let mut path = [0 as libc::c_char; 64];
++    // SAFETY: the buffer is writable for its whole length.
++    let result = unsafe { libc::ptsname_r(master, path.as_mut_ptr(), path.len()) };
++    if result != 0 {
++        anyhow::bail!("ptsname: {}", std::io::Error::from_raw_os_error(result));
++    }
++    // SAFETY: ptsname_r wrote a NUL-terminated string into the buffer.
++    Ok(unsafe { std::ffi::CStr::from_ptr(path.as_ptr()) }.to_owned())
++}
++
+ /// Establish the controlling terminal and signal state before a PTY target exec.
+ /// This also runs in the legacy pre-exec callback, so it must stay async-signal-safe.
+ #[cfg(unix)]
+--- a/codex-rs/core/src/spawn.rs
++++ b/codex-rs/core/src/spawn.rs
+@@ -67,6 +67,10 @@
+         "spawn_child_async: {program:?} {args:?} {arg0:?} {cwd:?} {network_sandbox_policy:?} {stdio_policy:?} {env:?}"
+     );
+ 
++    // collaboCore: std starts a bare program name with posix_spawn only while the child's PATH
++    // is the parent's, and forks otherwise, which the guest cannot: look it up here.
++    #[cfg(target_arch = "wasm32")]
++    let program = codex_collabo::spawn::resolve_program(program, env.get("PATH").map(String::as_str));
+     let mut cmd = match stdio_policy {
+         StdioPolicy::RedirectForShellTool => {
+             Command::from(codex_utils_process::background_command(&program))
+@@ -96,7 +100,13 @@
+     // any child processes that were spawned as part of a `"shell"` tool call
+     // to also be terminated.
+ 
+-    #[cfg(unix)]
++    // collaboCore: nothing can run in the child before exec in the guest (that needs a fork):
++    // a process group of its own instead of a session, and no parent-death signal.
++    #[cfg(target_arch = "wasm32")]
++    if matches!(stdio_policy, StdioPolicy::RedirectForShellTool) {
++        cmd.process_group(0);
++    }
++    #[cfg(all(unix, not(target_arch = "wasm32")))]
+     unsafe {
+         let detach_from_tty = matches!(stdio_policy, StdioPolicy::RedirectForShellTool);
+         #[cfg(target_os = "linux")]

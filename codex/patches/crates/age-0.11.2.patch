@@ -1,0 +1,29 @@
+--- a/src/scrypt.rs
++++ b/src/scrypt.rs
+@@ -36,7 +36,7 @@
+ fn target_scrypt_work_factor() -> u8 {
+     let measure_duration = |log_n| {
+         // Platforms that have a functional SystemTime::now():
+-        #[cfg(not(all(target_arch = "wasm32", not(target_os = "wasi"))))]
++        #[cfg(not(all(all(target_arch = "wasm32", not(target_os = "linux")), not(target_os = "wasi"))))]
+         {
+             use std::time::SystemTime;
+             let start = SystemTime::now();
+@@ -45,7 +45,7 @@
+         }
+ 
+         // Platforms that can use Performance timer
+-        #[cfg(all(target_arch = "wasm32", not(target_os = "wasi"), feature = "web-sys"))]
++        #[cfg(all(all(target_arch = "wasm32", not(target_os = "linux")), not(target_os = "wasi"), feature = "web-sys"))]
+         {
+             web_sys::window().and_then(|window| {
+                 { window.performance() }.map(|performance| {
+@@ -58,7 +58,7 @@
+ 
+         // Platforms where SystemTime::now() panics:
+         #[cfg(all(
+-            target_arch = "wasm32",
++            all(target_arch = "wasm32", not(target_os = "linux")),
+             not(target_os = "wasi"),
+             not(feature = "web-sys")
+         ))]

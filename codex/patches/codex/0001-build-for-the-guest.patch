@@ -1,0 +1,168 @@
+--- a/codex-rs/Cargo.toml
++++ b/codex-rs/Cargo.toml
+@@ -35,6 +35,7 @@
+     "cloud-tasks-client",
+     "cloud-tasks-mock-client",
+     "cli",
++    "collabo",
+     "collaboration-mode-templates",
+     "connectors",
+     "config",
+@@ -159,7 +160,8 @@
+ resolver = "2"
+ 
+ [workspace.package]
+-version = "0.0.0"
++# collaboCore: main after the 0.160 / 0.161 alphas, at the commit the add-on builds.
++version = "0.161.0-dev+236be1a"
+ # Track the edition for all workspace crates in one place. Individual
+ # crates can still override this value, but keeping it here means new
+ # crates created with `cargo new -w ...` automatically inherit the 2024
+@@ -193,6 +195,7 @@
+ codex-build-info = { path = "build-info" }
+ codex-chatgpt = { path = "chatgpt" }
+ codex-client = { path = "codex-client" }
++codex-collabo = { path = "collabo" }
+ codex-collaboration-mode-templates = { path = "collaboration-mode-templates" }
+ codex-cloud-config = { path = "cloud-config" }
+ codex-cloud-tasks-client = { path = "cloud-tasks-client" }
+@@ -446,7 +449,9 @@
+ regex-automata = { version = "0.4.13", default-features = false, features = ["std", "syntax", "unicode", "nfa-pikevm"] }
+ regex-lite = "0.1.8"
+ regex-syntax = "0.8.8"
+-reqwest = { version = "0.12", features = ["cookies"] }
++# collaboCore: without reqwest's default native-tls (OpenSSL), which does not build for the
++# wasm32 guest; the crates that make clients ask for rustls themselves.
++reqwest = { version = "0.12", default-features = false, features = ["charset", "cookies", "http2"] }
+ # rmcp-v3.3.0 includes enterprise authorization helpers (rust-sdk#1234).
+ rmcp = { git = "https://github.com/modelcontextprotocol/rust-sdk", rev = "3e636cab26c013eca5131103c03d20237f12c4df", version = "=3.3.0", default-features = false }
+ runfiles = { git = "https://github.com/dzbarsky/rules_rust", rev = "b56cbaa8465e74127f1ea216f813cd377295ad81" }
+--- a/codex-rs/http-client/Cargo.toml
++++ b/codex-rs/http-client/Cargo.toml
+@@ -5,13 +5,13 @@
+ version.workspace = true
+ 
+ [dependencies]
++codex-collabo = { workspace = true }
+ bytes = { workspace = true }
+ codex-utils-rustls-provider = { workspace = true }
+ futures = { workspace = true }
+ http = { workspace = true }
+ http-body = "1.0.1"
+ httpdate = { workspace = true }
+-native-tls = "0.2"
+ opentelemetry = { workspace = true }
+ reqwest = { workspace = true, features = ["json", "rustls-tls", "rustls-tls-native-roots", "stream"] }
+ rustls = { workspace = true }
+@@ -27,6 +27,10 @@
+ tracing-opentelemetry = { workspace = true }
+ zstd = { workspace = true }
+ 
++# collaboCore: OpenSSL does not build for the wasm32 guest, whose requests the host makes.
++[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
++native-tls = "0.2"
++
+ [target.'cfg(target_os = "macos")'.dependencies]
+ system-configuration = { workspace = true }
+ 
+--- a/codex-rs/http-client/src/route_aware_client_pool.rs
++++ b/codex-rs/http-client/src/route_aware_client_pool.rs
+@@ -101,6 +101,17 @@
+     Timeout,
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
++fn is_native_tls_error(error: &(dyn std::error::Error + 'static)) -> bool {
++    error.downcast_ref::<native_tls::Error>().is_some()
++}
++
++/// collaboCore: the wasm32 guest is built without native-tls.
++#[cfg(target_arch = "wasm32")]
++fn is_native_tls_error(_error: &(dyn std::error::Error + 'static)) -> bool {
++    false
++}
++
+ impl RouteAwareRequestError {
+     /// Classifies transport, proxy, and certificate failures without exposing request details.
+     pub fn failure_class(&self) -> Option<RouteFailureClass> {
+@@ -119,9 +130,7 @@
+ 
+         let mut source: Option<&(dyn std::error::Error + 'static)> = Some(self);
+         while let Some(error) = source {
+-            if error.downcast_ref::<rustls::Error>().is_some()
+-                || error.downcast_ref::<native_tls::Error>().is_some()
+-            {
++            if error.downcast_ref::<rustls::Error>().is_some() || is_native_tls_error(error) {
+                 return Some(RouteFailureClass::TlsError);
+             }
+             if error.to_string() == "tunnel error: proxy authorization required" {
+--- a/codex-rs/config/Cargo.toml
++++ b/codex-rs/config/Cargo.toml
+@@ -12,6 +12,7 @@
+ workspace = true
+ 
+ [dependencies]
++codex-collabo = { workspace = true }
+ anyhow = { workspace = true }
+ base64 = { workspace = true }
+ codex-execpolicy = { workspace = true }
+--- a/codex-rs/login/Cargo.toml
++++ b/codex-rs/login/Cargo.toml
+@@ -8,6 +8,7 @@
+ workspace = true
+ 
+ [dependencies]
++codex-collabo = { workspace = true }
+ codex-utils-process = { workspace = true }
+ anyhow = { workspace = true }
+ base64 = { workspace = true }
+--- a/codex-rs/tui/Cargo.toml
++++ b/codex-rs/tui/Cargo.toml
+@@ -22,6 +22,7 @@
+ workspace = true
+ 
+ [dependencies]
++codex-collabo = { workspace = true }
+ codex-build-info = { workspace = true }
+ anyhow = { workspace = true }
+ axum = { workspace = true, default-features = false, features = ["http1", "tokio"] }
+--- a/codex-rs/exec/Cargo.toml
++++ b/codex-rs/exec/Cargo.toml
+@@ -22,6 +22,7 @@
+ workspace = true
+ 
+ [dependencies]
++codex-collabo = { workspace = true }
+ anyhow = { workspace = true }
+ clap = { workspace = true, features = ["derive"] }
+ codex-arg0 = { workspace = true }
+--- a/codex-rs/core/Cargo.toml
++++ b/codex-rs/core/Cargo.toml
+@@ -12,6 +12,7 @@
+ workspace = true
+ 
+ [dependencies]
++codex-collabo = { workspace = true }
+ codex-utils-process = { workspace = true }
+ anyhow = { workspace = true }
+ arc-swap = { workspace = true }
+--- a/codex-rs/cli/Cargo.toml
++++ b/codex-rs/cli/Cargo.toml
+@@ -23,6 +23,7 @@
+ workspace = true
+ 
+ [dependencies]
++codex-collabo = { workspace = true }
+ codex-utils-process = { workspace = true }
+ anyhow = { workspace = true }
+ chrono = { workspace = true }
+--- a/codex-rs/utils/home-dir/Cargo.toml
++++ b/codex-rs/utils/home-dir/Cargo.toml
+@@ -8,6 +8,7 @@
+ workspace = true
+ 
+ [dependencies]
++codex-collabo = { workspace = true }
+ codex-utils-absolute-path = { workspace = true }
+ dirs = { workspace = true }
+ 

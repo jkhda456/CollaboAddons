@@ -1,0 +1,22 @@
+wasm32 cfgs that mean "a browser" narrowed to wasm that is not Linux (target_arch = "wasm32" -> all(target_arch = "wasm32", not(target_os = "linux")), target_family likewise), as the typst and codex add-ons' patches/narrow-wasm-cfg.py does.
+
+--- a/src/date.rs
++++ b/src/date.rs
+@@ -6,7 +6,7 @@
+ #[cfg(all(
+     target_pointer_width = "32",
+     not(target_os = "windows"),
+-    not(all(target_arch = "wasm32", not(target_os = "emscripten")))
++    not(all(all(target_arch = "wasm32", not(target_os = "linux")), not(target_os = "emscripten")))
+ ))]
+ mod max {
+     pub(super) const SECONDS: u64 = ::std::i32::MAX as u64;
+@@ -17,7 +17,7 @@
+ #[cfg(any(
+     target_pointer_width = "64",
+     target_os = "windows",
+-    all(target_arch = "wasm32", not(target_os = "emscripten")),
++    all(all(target_arch = "wasm32", not(target_os = "linux")), not(target_os = "emscripten")),
+ ))]
+ mod max {
+     pub(super) const SECONDS: u64 = 253_402_300_800 - 1; // last second of year 9999

@@ -1,0 +1,66 @@
+No rustup download on Linux on WebAssembly. Without cargo on PATH the backend asks for
+puccinialin, which installs Rust with rustup, and rustup has no toolchain for a wasm32 host: pip
+failed there with puccinialin's "Unsupported platform", or "Rust not found, installing into a
+temporary directory" and then that. On linux-wasm (sysconfig) it asks for nothing and says that
+Rust must be the system's.
+
+--- a/maturin/__init__.py
++++ b/maturin/__init__.py
+@@ -17,6 +17,7 @@
+ import struct
+ import subprocess
+ import sys
++import sysconfig
+ from subprocess import SubprocessError
+ from typing import Any, Mapping
+ 
+@@ -75,8 +76,18 @@
+     return False
+ 
+ 
++def _rustup_has_toolchain() -> bool:
++    """Whether puccinialin (rustup) can install Rust here: not on Linux on WebAssembly
++    (sysconfig's linux-wasm), which rustup has no toolchain for; there Rust is the system's."""
++    return not sysconfig.get_platform().startswith("linux-wasm")
++
++
++def _install_rust() -> bool:
++    return not os.environ.get("MATURIN_NO_INSTALL_RUST") and not shutil.which("cargo") and _rustup_has_toolchain()
++
++
+ def _get_env() -> dict[str, str] | None:
+-    if not os.environ.get("MATURIN_NO_INSTALL_RUST") and not shutil.which("cargo"):
++    if _install_rust():
+         from puccinialin import setup_rust
+ 
+         print("Rust not found, installing into a temporary directory")
+@@ -167,7 +178,7 @@
+         requirements = ["cffi"]
+     else:
+         requirements = []
+-    if not os.environ.get("MATURIN_NO_INSTALL_RUST") and not shutil.which("cargo"):
++    if _install_rust():
+         requirements += ["puccinialin"]
+     return requirements
+ 
+@@ -188,7 +199,7 @@
+ # noinspection PyUnusedLocal
+ def get_requires_for_build_sdist(config_settings: Mapping[str, Any] | None = None) -> list[str]:
+     requirements = []
+-    if not os.environ.get("MATURIN_NO_INSTALL_RUST") and not shutil.which("cargo"):
++    if _install_rust():
+         requirements += ["puccinialin"]
+     return requirements
+ 
+@@ -215,6 +226,11 @@
+             "This package requires Rust and Cargo to compile extensions. Install it through\n"
+             "the system's package manager or via https://rustup.rs/\n\n"
+         )
++        if not _rustup_has_toolchain():
++            sys.stderr.write(
++                "rustup has no toolchain for this platform (Linux on WebAssembly, linux-wasm): Rust\n"
++                "and Cargo must be the system's (in collaboCore, the rust add-on).\n\n"
++            )
+         sys.exit(1)
+ 
+     command = [

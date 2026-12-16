@@ -1,0 +1,16 @@
+--- a/src/ecs.rs
++++ b/src/ecs.rs
+@@ -479,11 +479,11 @@
+ /// Default DNS resolver impl
+ ///
+ /// DNS resolution is required to validate that provided URIs point to a valid IP address
+-#[cfg(any(not(feature = "rt-tokio"), target_family = "wasm"))]
++#[cfg(any(not(feature = "rt-tokio"), all(target_family = "wasm", not(target_os = "linux"))))]
+ fn default_dns() -> Option<SharedDnsResolver> {
+     None
+ }
+-#[cfg(all(feature = "rt-tokio", not(target_family = "wasm")))]
++#[cfg(all(feature = "rt-tokio", not(all(target_family = "wasm", not(target_os = "linux")))))]
+ fn default_dns() -> Option<SharedDnsResolver> {
+     use aws_smithy_runtime::client::dns::TokioDnsResolver;
+     Some(TokioDnsResolver::new().into_shared())
