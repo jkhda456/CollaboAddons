@@ -47,6 +47,8 @@ FORCE=",${FORCE:-},"
 [[ -f "$U/sysroot/lib/crt1.o" ]] || { echo "missing userspace/sysroot; run: ./build.sh userspace" >&2; exit 1; }
 [[ -d "$TYPST_SRC/.git" ]] || { echo "missing the typst clone at $TYPST_SRC (git clone https://github.com/typst/typst)" >&2; exit 1; }
 bash "$ROOT/python/build-rust-toolchain.sh"
+# shellcheck source=../../python/rust-guest.sh
+source "$ROOT/python/rust-guest.sh"   # GUEST_LIBC, GUEST_STD_STAMP, guest_libc_check, guest_target_std
 
 export RUSTUP_HOME="$ROOT/.tools/rustup" CARGO_HOME="$ROOT/.tools/cargo"
 export PATH="$CARGO_HOME/bin:$PATH"
@@ -132,16 +134,15 @@ PY
       | sed -nE 's|^[^ ]+ +([^/]+)/.+$|\1|p' | sort -u >> "$B/stale-crates.txt"
   fi
   rsync -rlc --delete "$B/vendor.new/" "$V/" && rm -rf "$B/vendor.new"
-  # The vendored sources, and libc from tombl's fork (this platform's ILP32 musl ABI).
+  # The vendored sources, and the libc crate the guest's (python/libc-wasm32: this platform's ILP32
+  # musl ABI) in place of the vendored crates.io one, by cargo's `paths` override (GUEST_LIBC; a
+  # top-level key, so before the tables), whatever version the lock file names.
   mkdir -p "$B/src.new/.cargo"
   {
+    echo "$GUEST_LIBC"
+    echo
     sed -n '/^\[source/,$p' "$B/vendor-config.toml" | sed "s|$B/vendor.new|$V|"
-    printf '\n[patch.crates-io]\nlibc = { path = "%s" }\n' "$R/libc"
   } > "$B/src.new/.cargo/config.toml"
-  # The lock file names crates.io's libc; resolve it to the fork (the same version).
-  LIBC_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$R/libc/Cargo.toml" | head -1)"
-  (cd "$B/src.new" && "${CARGO[@]}" update --offline -p libc --precise "$LIBC_VERSION") >> "$B/vendor.log" 2>&1 \
-    || fail "$B/vendor.log" "cargo update -p libc"
   rsync -rlc --delete --exclude .stamp "$B/src.new/" "$S/" && rm -rf "$B/src.new"
   touch "$S/.stamp"
 fi
@@ -156,7 +157,9 @@ fi
 
 # ── cross: typst for wasm32 ──────────────────────────────────────────────────────────────────
 WASM="$B/typst.wasm"
-if stage cross "$WASM" "$S/.stamp"; then
+if stage cross "$WASM" "$S/.stamp" "$GUEST_STD_STAMP"; then
+  guest_libc_check "$S" --offline
+  guest_target_std "$B/target"
   # rustc hands the linker --target=wasm32-unknown-linux-musl (the spec's name), which clang-19
   # behind wasm-cc does not know; wasm-cc sets its own --target=wasm32.
   cat > "$B/wasm-cc-rust" <<SH
@@ -248,7 +251,7 @@ if stage cpio "$OUT/typst.cpio" "$WASM" "$F/.stamp" "$P/.stamp" "$A/addon.json" 
   cp "$P/licenses/"* "$OUT/licenses/"
   # The cpio goes again if this fails. RUSTC: the target spec is the guest toolchain's.
   trap 'rm -f "$OUT/typst.cpio"' ERR
-  (cd "$S" && RUSTC="$R/bin/rustc" "${CARGO[@]}" metadata --format-version 1 --offline --filter-platform "$TARGET") \
+  (cd "$S" && RUSTC="$R/bin/rustc" "${CARGO[@]}" metadata --format-version 1 --offline --filter-platform "$TARGET" 2>/dev/null) \
     | python3 -c '
 import json, sys
 meta = json.load(sys.stdin)
@@ -261,8 +264,9 @@ while stack:
     if i in seen: continue
     seen.add(i)
     stack += [d["pkg"] for d in nodes[i]["deps"] if any(k["kind"] in (None, "normal") for k in d["dep_kinds"])]
+own = set(meta["workspace_members"])  # typst itself (LICENSE); libc, a path package too, is listed
 for p in sorted((packages[i] for i in seen), key=lambda p: (p["name"], p["version"])):
-    if p["source"]:  # the workspace crates are typst itself (LICENSE)
+    if p["id"] not in own:
         print(p["name"], p["version"] + ":", p.get("license") or "see crate", p.get("repository") or "")
 ' > "$OUT/licenses/crates.txt"
   trap - ERR

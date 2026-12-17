@@ -41,6 +41,8 @@ EXTRA="${GUIDED_ARROW_EXTRA:-}"
 
 [[ -f "$U/sysroot/lib/crt1.o" ]] || { echo "missing userspace/sysroot; run: ./build.sh userspace" >&2; exit 1; }
 bash "$ROOT/python/build-rust-toolchain.sh" >/dev/null
+# shellcheck source=../../python/rust-guest.sh
+source "$ROOT/python/rust-guest.sh"   # guest_target_std
 
 export RUSTUP_HOME="$ROOT/.tools/rustup" CARGO_HOME="$ROOT/.tools/cargo"
 export PATH="$CARGO_HOME/bin:$PATH"
@@ -124,7 +126,8 @@ exec "$U/bin/wasm-cc" "\$@"
 SH
 chmod +x "$B/wasm-cc-rust"
 # The link goes through wasm-cc with the toolchain's own wasm-ld; std is the one
-# build-rust-toolchain.sh built. There are no crates, so no libc fork to patch in.
+# build-rust-toolchain.sh built. There are no crates, so no libc to put in place of crates.io's.
+guest_target_std "$B/wasm"
 WASM_LD="$R/bin/wasm-ld" RUSTC="$R/bin/rustc" \
 RUSTFLAGS="-Clinker=$B/wasm-cc-rust --remap-path-prefix=$A/rust=/usr/src/guided-arrow --remap-path-prefix=$CARGO_HOME=/usr/src/cargo" \
   cargo +"$NIGHTLY" build --release --target "$TARGET" --locked \

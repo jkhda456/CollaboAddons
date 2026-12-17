@@ -147,12 +147,14 @@ runs the unit tests natively):
   loading) and `patches/crates` applied (fontdb reads font files instead of mapping them: the guest
   has no `mmap`; rhwp downloads no web fonts, so it links no HTTP client and no ring, and prints
   its layout diagnostics only with `DOCU_RHWP_DEBUG` set; rhwp-svg2pdf hashes lengths as 64-bit
-  numbers, so a PDF's font subsets are named in the guest as natively), through `[patch.crates-io]`; libc
-  resolved to the guest toolchain's fork with those patches in place.
+  numbers, so a PDF's font subsets are named in the guest as natively), through `[patch.crates-io]`.
+  libc is the guest's (`python/libc-wasm32`, the platform's ILP32 musl ABI) in place of crates.io's,
+  by cargo's `paths` override (`python/rust-guest.sh`), whatever version the lock file names.
 - **host** (`HOST=1`) — the same sources, patches and libc built natively (`build/host/debug/docu`),
   which `tests/` runs.
 - **cross** — `docu` for `wasm32-unknown-linux-musl` with the guest's Rust toolchain
-  (`python/build-rust-toolchain.sh`), release, `panic=abort`, no LTO.
+  (`python/build-rust-toolchain.sh`), release, `panic=abort`, no LTO; again from the start (its
+  target directory emptied) when the guest's std was built again.
 - **cpio** — `out/c-docu.cpio`, `out/c-docu.json`, `out/licenses/` (the fonts' licenses,
   `crates.txt`: every crate linked in with its license).
 

@@ -78,6 +78,8 @@ newest() { find "$@" -type f -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 
 
 [[ -f "$U/sysroot/lib/crt1.o" ]] || { echo "missing userspace/sysroot; run: ./build.sh userspace" >&2; exit 1; }
 bash "$ROOT/python/build-rust-toolchain.sh"
+# shellcheck source=../../python/rust-guest.sh
+source "$ROOT/python/rust-guest.sh"   # GUEST_LIBC, GUEST_STD_STAMP, guest_libc_check, guest_target_std
 export RUSTUP_HOME="$ROOT/.tools/rustup" CARGO_HOME="$ROOT/.tools/cargo"
 export PATH="$CARGO_HOME/bin:$PATH"
 HOST_TRIPLE="$(rustc +"$NIGHTLY" -vV | sed -n 's/^host: //p')"
@@ -173,38 +175,37 @@ PY
     grep -q "^patch.crates-io.$name.path" "$S.new/patches.toml" || echo "patch.crates-io.$name.path=\"$P/$crate\"" >> "$S.new/patches.toml"
   done
   rm -rf "$S"; mv "$S.new" "$S"
-  # The lock file may name a newer libc than the fork; resolve libc to the fork (with the crates
-  # as patched: the unpatched ones may want a libc newer than the fork's).
-  LIBC_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$R/libc/Cargo.toml" | head -1)"
-  UPDATE_CONFIG=(--config "patch.crates-io.libc.path=\"$R/libc\"")
-  while read -r line; do [[ -n "$line" ]] && UPDATE_CONFIG+=(--config "$line"); done < "$S/patches.toml"
-  cargo +"$NIGHTLY" update --manifest-path "$S/Cargo.toml" "${UPDATE_CONFIG[@]}" \
-    -p libc --precise "$LIBC_VERSION" > "$B/update.log" 2>&1 || { tail -20 "$B/update.log"; echo "FAILED: libc resolved to the fork" >&2; exit 1; }
   touch "$S/.stamp"
 fi
 
+# cargo's configuration for every build below: the crate patches, and the libc crate the guest's
+# (python/libc-wasm32: this platform's ILP32 musl ABI) in place of crates.io's, by cargo's `paths`
+# override, whatever version the lock file names.
+CONFIG=(--config "$GUEST_LIBC")
+while read -r line; do [[ -n "$line" ]] && CONFIG+=(--config "$line"); done < "$S/patches.toml"
+
 # ── host ─────────────────────────────────────────────────────────────────────────────────────
 # docu built natively from the same sources and crate patches, for tests/ and the unit tests (with
-# the libc fork too, so the lock file stays as the guest's build resolved it).
-HOST_CONFIG=(--config "patch.crates-io.libc.path=\"$R/libc\"")
-while read -r line; do [[ -n "$line" ]] && HOST_CONFIG+=(--config "$line"); done < "$S/patches.toml"
+# the guest's libc too, which is crates.io's for this machine: the same graph as the guest's build).
 if [[ -n "${HOST:-}${ONLY_HOST:-}${TEST:-}" ]]; then
   if stage host "$B/host/debug/docu" "$S/.stamp"; then
     echo "  cargo build, native (log: $B/host.log)"
-    cargo +"$NIGHTLY" build --manifest-path "$S/Cargo.toml" --target-dir "$B/host" -j "${JOBS:-$(nproc)}" "${HOST_CONFIG[@]}" \
+    cargo +"$NIGHTLY" build --manifest-path "$S/Cargo.toml" --target-dir "$B/host" -j "${JOBS:-$(nproc)}" "${CONFIG[@]}" \
       > "$B/host.log" 2>&1 || fail "$B/host.log" "docu (native cargo build)"
     touch "$B/host/debug/docu"
   fi
   if [[ -n "${TEST:-}" ]]; then
     echo "== unit tests ($HOST_TRIPLE)"
-    cargo +"$NIGHTLY" test --manifest-path "$S/Cargo.toml" --target-dir "$B/host" -j "${JOBS:-$(nproc)}" "${HOST_CONFIG[@]}"
+    cargo +"$NIGHTLY" test --manifest-path "$S/Cargo.toml" --target-dir "$B/host" -j "${JOBS:-$(nproc)}" "${CONFIG[@]}"
   fi
 fi
 [[ -n "${ONLY_HOST:-}" ]] && exit 0
 
 # ── cross ────────────────────────────────────────────────────────────────────────────────────
 WASM="$B/docu.wasm"
-if stage cross "$WASM" "$S/.stamp"; then
+if stage cross "$WASM" "$S/.stamp" "$GUEST_STD_STAMP"; then
+  guest_libc_check "$S" "${CONFIG[@]}"
+  guest_target_std "$B/wasm"
   cat > "$B/wasm-cc-rust" <<SH
 #!/bin/sh
 for a; do shift; case "\$a" in --target=*) ;; *) set -- "\$@" "\$a" ;; esac; done
@@ -216,8 +217,6 @@ SH
   export RUSTFLAGS="-Clinker=$B/wasm-cc-rust --remap-path-prefix=$S=/usr/src/docu --remap-path-prefix=$CARGO_HOME=/usr/src/cargo"
   export CARGO_PROFILE_RELEASE_PANIC=abort CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
          CARGO_PROFILE_RELEASE_DEBUG=false CARGO_PROFILE_RELEASE_STRIP=true
-  CONFIG=(--config "patch.crates-io.libc.path=\"$R/libc\"")
-  while read -r line; do [[ -n "$line" ]] && CONFIG+=(--config "$line"); done < "$S/patches.toml"
   echo "  cargo build (log: $B/cross.log)"
   cargo +"$NIGHTLY" build --release --target "$TARGET" --manifest-path "$S/Cargo.toml" --target-dir "$B/wasm" \
     -j "${JOBS:-$(nproc)}" "${CONFIG[@]}" > "$B/cross.log" 2>&1 || fail "$B/cross.log" "docu (cargo build)"
@@ -246,10 +245,8 @@ if stage cpio "$OUT/$NAME.cpio" "$WASM" "$F/.stamp" "$A/addon.json" "$(newest "$
   cp "$F/dejavu/LICENSE" "$OUT/licenses/addon-$NAME-dejavu-LICENSE.txt"
   cp "$F/droid/NOTICE" "$OUT/licenses/addon-$NAME-droid-fallback-Apache-2.0.txt"
   trap 'rm -f "$OUT/$NAME.cpio"' ERR
-  META_CONFIG=(--config "patch.crates-io.libc.path=\"$R/libc\"")
-  while read -r line; do [[ -n "$line" ]] && META_CONFIG+=(--config "$line"); done < "$S/patches.toml"
   RUSTC="$R/bin/rustc" cargo +"$NIGHTLY" metadata --format-version 1 --offline --manifest-path "$S/Cargo.toml" \
-      "${META_CONFIG[@]}" --filter-platform "$TARGET" 2>/dev/null \
+      "${CONFIG[@]}" --filter-platform "$TARGET" 2>/dev/null \
     | python3 -c '
 import json, sys
 meta = json.load(sys.stdin)

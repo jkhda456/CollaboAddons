@@ -26,6 +26,8 @@ B="$A/build"
 [[ -f "$U/sysroot/lib/crt1.o" ]] || { echo "missing userspace/sysroot; run: ./build.sh userspace" >&2; exit 1; }
 [[ -f "$DEPS/lib/libcrypto.a" ]] || { echo "missing the guest's OpenSSL; run: ./build.sh python" >&2; exit 1; }
 bash "$ROOT/python/build-rust-toolchain.sh" >/dev/null
+# shellcheck source=../../python/rust-guest.sh
+source "$ROOT/python/rust-guest.sh"   # GUEST_LIBC, guest_libc_check, guest_target_std
 
 export RUSTUP_HOME="$ROOT/.tools/rustup" CARGO_HOME="$ROOT/.tools/cargo"
 export PATH="$CARGO_HOME/bin:$PATH"
@@ -41,9 +43,8 @@ if [[ -n "${TEST:-}" ]]; then
 fi
 
 echo "== c-sh (Rust -> $TARGET)"
-# Built from a copy: the libc patch below replaces a crates.io package in the lock file, which
-# must not rewrite the checked-in one. rsync -c keeps unchanged files' times, so cargo rebuilds
-# only after a change.
+# Built from a copy (the paths in panic messages name it /usr/src/c-sh). rsync -c keeps unchanged
+# files' times, so cargo rebuilds only after a change.
 mkdir -p "$B/src"
 rsync -a -c --delete "$A/rust/src/" "$B/src/src/"
 rsync -a -c "$A/rust/Cargo.toml" "$A/rust/Cargo.lock" "$A/rust/build.rs" "$B/src/"
@@ -55,18 +56,18 @@ for a; do shift; case "\$a" in --target=*) ;; *) set -- "\$@" "\$a" ;; esac; don
 exec "$U/bin/wasm-cc" "\$@"
 SH
 chmod +x "$B/wasm-cc-rust"
-LIBC_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$R/libc/Cargo.toml" | head -1)"
-cargo +"$NIGHTLY" update --manifest-path "$B/src/Cargo.toml" --config "patch.crates-io.libc.path=\"$R/libc\"" \
-  -p libc --precise "$LIBC_VERSION" > "$B/c-sh.log" 2>&1 || true
+# The libc crate is the guest's (python/libc-wasm32: this platform's ILP32 musl ABI) in place of
+# crates.io's, by cargo's `paths` override: the lock file stays as it is (--locked).
+guest_libc_check "$B/src" --config "$GUEST_LIBC"
+guest_target_std "$B/wasm"
 # The link goes through wasm-cc with the toolchain's own wasm-ld; std is the one
-# build-rust-toolchain.sh built; libc is tombl's fork (this platform's ILP32 musl ABI);
-# C_SH_OPENSSL_LIB points build.rs at the guest's static libcrypto.
+# build-rust-toolchain.sh built; C_SH_OPENSSL_LIB points build.rs at the guest's static libcrypto.
 C_SH_OPENSSL_LIB="$DEPS/lib" WASM_LD="$R/bin/wasm-ld" RUSTC="$R/bin/rustc" \
 RUSTFLAGS="-Clinker=$B/wasm-cc-rust --remap-path-prefix=$B/src=/usr/src/c-sh --remap-path-prefix=$CARGO_HOME=/usr/src/cargo" \
-  cargo +"$NIGHTLY" build --release --target "$TARGET" \
+  cargo +"$NIGHTLY" build --release --target "$TARGET" --locked \
     --manifest-path "$B/src/Cargo.toml" --target-dir "$B/wasm" \
-    --config "patch.crates-io.libc.path=\"$R/libc\"" \
-    >> "$B/c-sh.log" 2>&1 || { tail -40 "$B/c-sh.log"; echo "FAILED: c-sh (log: $B/c-sh.log)" >&2; exit 1; }
+    --config "$GUEST_LIBC" \
+    > "$B/c-sh.log" 2>&1 || { tail -40 "$B/c-sh.log"; echo "FAILED: c-sh (log: $B/c-sh.log)" >&2; exit 1; }
 WASM="$B/wasm/$TARGET/release/c-sh.wasm"
 [[ -f "$WASM" ]] || WASM="$B/wasm/$TARGET/release/c-sh"
 [[ -f "$WASM" ]] || { echo "cargo wrote no c-sh binary" >&2; exit 1; }
@@ -79,7 +80,7 @@ cp "$A/addon.json" "$A/out/c-sh.json"
 # Rust's std is listed by scripts/build-engine.sh.
 mkdir -p "$A/out/licenses"
 cargo +"$NIGHTLY" metadata --format-version 1 --offline --manifest-path "$B/src/Cargo.toml" \
-    --config "patch.crates-io.libc.path=\"$R/libc\"" \
+    --config "$GUEST_LIBC" \
     --filter-platform "$HOST_TRIPLE" 2>/dev/null \
   | python3 -c '
 import json, sys

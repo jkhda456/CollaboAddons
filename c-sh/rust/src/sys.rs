@@ -193,9 +193,11 @@ pub fn spawn_on_pty(pty: &Pty, argv: &[String], env: &[(String, String)]) -> Res
         libc::sigemptyset(&mut def);
         libc::sigaddset(&mut def, libc::SIGPIPE);
         libc::posix_spawnattr_setsigdefault(&mut attr, &def);
+        // Each cast on its own: libc's types for these differ (from 0.2.189 on, SETSID is a c_short
+        // and SETSIGDEF still a c_int on Linux; the flags argument is a short in C).
         libc::posix_spawnattr_setflags(
             &mut attr,
-            (libc::POSIX_SPAWN_SETSID | libc::POSIX_SPAWN_SETSIGDEF) as libc::c_short,
+            libc::POSIX_SPAWN_SETSID as libc::c_short | libc::POSIX_SPAWN_SETSIGDEF as libc::c_short,
         );
         let mut pid: libc::pid_t = 0;
         let rc = libc::posix_spawnp(&mut pid, program.as_ptr(), &actions, &attr, argv_ptrs.as_ptr(), env_ptrs.as_ptr());

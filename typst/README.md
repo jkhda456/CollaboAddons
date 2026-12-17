@@ -82,10 +82,12 @@ unit tests, built natively):
 
 - **src** — `git archive` of `../org/typst` at `TYPST_REV` (v0.15.1) into `build/src`, with
   `patches/typst/*.patch`; `cargo vendor` of its crates into `build/vendor`, with
-  `patches/crates/*.patch`; libc from tombl's fork (the platform's ILP32 musl ABI), as the other
-  Rust add-ons do.
+  `patches/crates/*.patch`; libc is the guest's (`python/libc-wasm32`, the platform's ILP32 musl
+  ABI) in place of the vendored one, by cargo's `paths` override in `build/src/.cargo/config.toml`,
+  as the other Rust add-ons do (`python/rust-guest.sh`).
 - **cross** — `typst-cli` for `wasm32-unknown-linux-musl` with the guest's Rust toolchain
-  (`python/build-rust-toolchain.sh`; linked by `userspace/bin/wasm-cc`), release without LTO.
+  (`python/build-rust-toolchain.sh`; linked by `userspace/bin/wasm-cc`), release without LTO; again
+  from the start (its target directory emptied) when the guest's std was built again.
 - **fonts** — the Nanum fonts from `sources.lock` (Google Fonts), checked by sha256.
 - **packages** — the Typst Universe packages `sources.lock` names (`universe:…`), likewise.
 - **cpio** — `out/typst.cpio`, `out/typst.json`, `out/licenses/` (Typst's Apache-2.0 license and
