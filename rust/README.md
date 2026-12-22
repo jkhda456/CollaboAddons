@@ -65,22 +65,36 @@ the same as a JSON spec, for the build machine's rustc.
 - A program is linked by rust-lld with musl's crt1.o and libc.a and compiler-rt (self-contained, as
   Rust's musl targets): a function table based at 3 and exported (`SIG_IGN`/`SIG_HOLD` are 1 and
   2; the kernel calls signal handlers through it), an 8 MiB stack.
-- Memory mappings: the guest's C library has no `mmap` (WebAssembly has no MMU); the target's
-  `libc.a` adds `mmap`, `munmap`, `mremap`, `msync`, `mprotect`, `madvise`, … as copies
-  (rt/mman-wasm.c), so crates that map files (memmap2) work. A copy does not see the file change
-  under it, and others see its writes once they are written back (msync, munmap).
+- Memory mappings: the guest's C library has `mmap`, `munmap`, `mremap`, `msync`, `mprotect`,
+  `madvise`, … as copies in the process's memory (WebAssembly has no MMU;
+  userspace/patches/musl-wasm-mman.patch), so crates that map files (memmap2) work, in programs and
+  in side modules alike. A copy does not see the file change under it; a shared writable mapping
+  writes its changed blocks back (msync, munmap); a second shared mapping of the same bytes of a
+  file open for writing, one of them writable, is refused with ENODEV (in any process); PROT_EXEC
+  is refused (EACCES). No `shm_open` nor SysV shared memory.
 - Processes: the guest cannot fork a process that has threads; std starts a child with
   `clone(CLONE_VM | CLONE_VFORK)` (patches/rust/0007) where it cannot use `posix_spawn` (pre_exec
   closures, such as the jobserver's, a changed PATH, setsid, …).
 - crates.io: libc takes `wasm32` + Linux + musl for WALI (a 64-bit `long`: every struct with a
   `long` in it laid out wrong here), and rustix and linux-raw-sys know no wasm32 Linux at all. The
   guest's `/.cargo/config.toml` (cargo reads the config of every directory above the current one)
-  patches them for every project, with the versions in `/usr/lib/rustlib/src/crates`: libc
-  0.2.189, rustix 1.1.4 and 0.38.44, linux-raw-sys 0.12.1 and 0.4.15 — each standing for the
-  versions of its line. A project that requires a newer one of those lines (libc 0.2.190, say)
-  gets crates.io's, which compiles but is wrong; cargo then warns that the patch was not used.
-  Crates whose own `cfg(target_arch = "wasm32")` means "a browser" may need the same
-  (`patches/crates/*@wasm-cfg.patch` and the codex add-on's `patches/narrow-wasm-cfg.py`).
+  gives every project, without changing its lock file (`--locked` builds pass; a lock made here
+  holds elsewhere):
+  - libc: the guest's (crates.io's `LIBC_VERSION` of `python/build-rust-toolchain.sh` made the
+    guest's by `python/libc-wasm32`, as std has it), `/usr/lib/rustlib/src/libc`, by cargo's `paths`
+    override, whatever version a lock file or a requirement names (it must be at least as new as
+    any crate needs). Cargo's warning that the override changed libc's dependencies is left out for
+    libc's optional `rustc-std-workspace-core` alone (patches/rust/0012).
+  - rustix 1.1.4 and 0.38.44, linux-raw-sys 0.12.1 and 0.4.15, io-uring 0.7.17, as patched here, in
+    `/usr/lib/rustlib/src/crates/<name>-<version>` (`collabo.crates`): the guest's cargo takes such a
+    tree in place of that crates.io package's `.crate`, neither downloaded nor unpacked, with
+    crates.io's package ID and checksum, and prefers those versions when it picks one
+    (patches/rust/0012). Another version of them (rustix 1.1.5, say) is crates.io's, which does not
+    build here.
+  Until 2026-12-17 this was a `[patch.crates-io]`, which rewrites a lock file whether a patch is
+  used or not, so every `--locked` build failed. Crates whose own `cfg(target_arch = "wasm32")`
+  means "a browser" may need the same (`patches/crates/*@wasm-cfg.patch` and the codex add-on's
+  `patches/narrow-wasm-cfg.py`).
 
 ## How it is built
 
@@ -94,11 +108,15 @@ metadata as a built-in one is, and the guest's rustc says the same version as th
 stage-1 compiler is built. rustdoc, clippy and rustfmt are built as bootstrap builds tools: with a
 sysroot that holds the compiler's rlibs (rustc-dev), as one program with rustc (tools/multicall).
 
-Sources: the user's tree (`RUST_SRC`, the GitHub archive of tag 1.99.1) and the official
-`rustc-1.99.1-src.tar.xz`; the build takes the tarball's tree, which has what the archive leaves
+Sources: the official `rustc-1.99.1-src.tar.xz`, which has what GitHub's archive of the tag leaves
 out (the submodules `src/llvm-project`, `src/tools/cargo`, `library/backtrace`, and
-`git-commit-info`). `verify-src` found compiler/ and library/ the same files (the tarball adds
-`library/vendor` and `library/.cargo`, and has no dotfiles).
+`git-commit-info`). `RUST_SRC` is either that tarball unpacked (a folder `rustc-1.99.1-src`; it then
+stands for the tarball, which is not downloaded, after its `version` and `git-commit-hash` are
+checked; the default where there is no `/mnt/utm` tree: `../org/rust/rustc-1.99.1-src` beside
+collaboCore) or the GitHub archive of tag 1.99.1 (the aarch64 build PC's
+`/mnt/utm/workspace/rust/rust-1.99.1`), the tarball then downloaded. For the archive, `verify-src`
+found compiler/ and library/ the same files (the tarball adds `library/vendor` and
+`library/.cargo`, and has no dotfiles).
 
 LLVM (the tarball's `src/llvm-project`, rust-lang/llvm-project `1b9c0d5f`, LLVM 23.1.1) is
 cross-compiled with the llvm add-on's clang and libc++ (as that add-on builds its tools): the
@@ -106,11 +124,15 @@ libraries rustc_llvm links (WebAssembly only) and lld. Rust code is linked with 
 wasm-ld. OpenSSL is the guest's own (python/deps), as its Python and curl have it.
 
 Needs: `./build.sh userspace` (musl, compiler-rt) and `python` (python/deps: OpenSSL for cargo),
-the llvm add-on built (its `build/native` clang, `build/runtimes-install` libc++), clang-19/lld-19
-on the host, and network (downloads, crates). A build from scratch: ~1 h here (6 cores), most of it
-LLVM; rustc itself ~3 min, the tools ~1 min, cargo ~2 min.
+the llvm add-on's toolchain (`bash addons/llvm/build.sh toolchain`: its `build/native` clang and
+`build/runtimes-install` libc++, without its cross build), clang-19/lld-19 on the host, and network
+(downloads, crates). The host compiler is the official Rust 1.99.1 for the build machine, x86_64 or
+aarch64 (both pinned in sources.lock). A build from scratch: ~1 h on the aarch64 PC (6 cores), most
+of it LLVM; rustc itself ~3 min, the tools ~1 min, cargo ~2 min. On an x86_64 VM with 3 vCPUs
+(2026-12-17): the llvm toolchain 49 min, then this add-on 39 min.
 
-Room: `RUST_ADDON_WORK` (default `build/collabo` inside `RUST_SRC`) holds what is only written and
+Room: `RUST_ADDON_WORK` (default `build/collabo` inside `RUST_SRC`, or this add-on's
+`build/collabo` when `RUST_SRC` is the tarball unpacked) holds what is only written and
 read through, never mapped: the downloads, cargo's home and the cross-compiled LLVM's build tree
 (~1.5 GB). It may be a shared folder (9p), whose clock may differ from this machine's: the stages'
 stamps stay in `build/`, and cargo decides what is fresh by checksums. What gets mapped (the cargo
@@ -136,10 +158,17 @@ patches/rust/ (each patch's header says why):
 - **0009** clippy-driver's and rustfmt's mains usable as modules of the multicall rustc.
 - **0010** the sysroot of a statically linked rustc (dladdr knows only dlopen's libraries).
 - **0011** proc macros on wasm32 Linux (rustc keeps wasm proc macros behind -Zwasm-proc-macros).
+- **0012** cargo: the patched crate trees of `collabo.crates` in place of those crates.io packages,
+  preferred by the resolver; no path-override warning for libc's optional `rustc-std-workspace-core`.
 
 patches/llvm/ (from the llvm add-on): no fork, no mmap, no madvise in LLVM's Support and lld.
-patches/crates/: libc (tombl's fork's ILP32 musl ABI), rustix and linux-raw-sys (from the codex
-and typst add-ons), object (a wasm32 Linux program is a wasm module), libgit2-sys (posix_spawn, no
+patches/guest-crates/: crates.io packages only the guest's own builds get, changed (io-uring 0.7.17:
+wasm32 Linux past its arch check, for caio 1.0, which aiofile and fastmcp take; the guest's kernel has
+no io_uring, so caio takes its thread pool), each one's checksum in sources.lock's `GUEST_CRATE_SUMS`;
+a new one packs the cpio again without building rustc and cargo again (the guest-crates stage).
+libc: crates.io's made the guest's by `python/libc-wasm32` (the libc stage), for std (its
+`[patch]`, its lock rewritten to that version), rustc, the tools and cargo (`paths`, checked with
+`cargo metadata`). patches/crates/: rustix and linux-raw-sys (from the codex and typst add-ons), object (a wasm32 Linux program is a wasm module), libgit2-sys (posix_spawn, no
 fork), and `@wasm-cfg` ones narrowing "wasm32 means a browser" cfgs (dirs, filetime, futures-timer,
 gix-*, is_executable, parking_lot_core, tar). rt/: libunwind.a (unwinding over WebAssembly
 exceptions) and the memory-mapping calls. guest/cargo, share/cargo/config.toml: the guest's

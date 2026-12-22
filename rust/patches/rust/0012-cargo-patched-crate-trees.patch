@@ -1,0 +1,157 @@
+cargo: the guest's patched crates.io packages without a [patch] (the rust add-on's
+/usr/lib/rustlib/src/crates, named by `collabo.crates` in /.cargo/config.toml).
+
+The guest's /.cargo/config.toml had them as a [patch.crates-io], which changes a project's lock file
+whether it uses them or not: an unused patch is recorded as [[patch.unused]], and a used one loses
+its source and checksum lines (it becomes a path package). So every `--locked` build failed
+(`cargo install --locked`, maturin and setuptools-rust packages: pip install of watchfiles, for
+fastmcp), and a lock made in the guest matched nowhere else.
+
+Now a crates.io package that has a `<name>-<version>` tree there is loaded from that tree in place of
+its .crate (not downloaded, not unpacked; RegistrySource::download), keeping crates.io's package ID
+and checksum: the lock file stays as it is. The resolver prefers those versions (as a [patch]'s),
+so a fresh resolution takes them. libc is not among them: a path override (`paths`) gives the
+guest's libc for every version; its warning about libc's optional rustc-std-workspace-core (whose
+requirement differs between libc releases, and which only std's own build of libc uses) is left
+out (warn_bad_override), the warning stays for any other change.
+
+--- a/src/tools/cargo/src/ops/resolve.rs
++++ b/src/tools/cargo/src/ops/resolve.rs
+@@ -454,6 +454,12 @@
+     // While registering patches, we will record preferences for particular versions
+     // of various packages.
+     let mut version_prefs = VersionPreferences::default();
++    // The crates.io packages with patched trees (collabo.crates): their versions first, as a
++    // [patch] of them would be, so that a fresh resolution takes what this platform can build.
++    for id in crate::sources::registry::collabo_crate_ids(ws.gctx())? {
++        debug!("preferring {} (a patched tree)", id);
++        version_prefs.prefer_package_id(id);
++    }
+     if ws.gctx().cli_unstable().minimal_versions {
+         version_prefs.version_ordering(VersionOrdering::MinimumVersionsFirst)
+     }
+--- a/src/tools/cargo/src/sources/registry/mod.rs
++++ b/src/tools/cargo/src/sources/registry/mod.rs
+@@ -649,6 +649,12 @@
+         let path = self
+             .unpack_package(package, path)
+             .with_context(|| format!("failed to unpack package `{}`", package))?;
++        self.get_pkg_at(package, path).await
++    }
++
++    /// The package from its sources at `path` (unpacked, or a patched tree of it: see
++    /// [`collabo_crates_dir`]), with the checksum the index gives it.
++    async fn get_pkg_at(&self, package: PackageId, path: PathBuf) -> CargoResult<Package> {
+         let src = PathSource::new(&path, self.source_id, self.gctx);
+         src.load()?;
+         let mut pkg = match src.download(package).await? {
+@@ -861,6 +867,12 @@
+ 
+     async fn download(&self, package: PackageId) -> CargoResult<MaybePackage> {
+         let hash = self.index.hash(package, &*self.ops).await?;
++        // A crates.io package with a patched tree of its own (collabo.crates): that tree, neither
++        // downloaded nor unpacked; its package ID and checksum (the lock file's) stay crates.io's.
++        if let Some(tree) = collabo_crate_tree(self.gctx, self.source_id, package)? {
++            debug!("{} from the patched tree {}", package, tree.display());
++            return self.get_pkg_at(package, tree).await.map(MaybePackage::Ready);
++        }
+         match self.ops.download(package, &hash).await? {
+             MaybeLock::Ready(file) => self.get_pkg(package, &file).await.map(MaybePackage::Ready),
+             MaybeLock::Download {
+@@ -890,6 +902,66 @@
+     }
+ }
+ 
++/// The folder of patched crate trees, `collabo.crates` in cargo's configuration (environment:
++/// `CARGO_COLLABO_CRATES`; unset or empty: none). The rust add-on's `/.cargo/config.toml` names
++/// `/usr/lib/rustlib/src/crates`. Each `<name>-<version>` folder in it is that crates.io package with
++/// this platform's changes, taken in place of its `.crate` (the package keeps crates.io's ID and
++/// checksum, so a lock file stays as it is and `--locked` builds pass, unlike a `[patch]`, which
++/// rewrites the lock file and records the ones a graph does not use), and its version is preferred
++/// when the resolver picks one (as a `[patch]`'s would be).
++pub fn collabo_crates_dir(gctx: &GlobalContext) -> CargoResult<Option<PathBuf>> {
++    let dir = gctx.get::<Option<crate::context::ConfigRelativePath>>("collabo.crates")?;
++    Ok(dir
++        .filter(|d| !d.raw_value().is_empty())
++        .map(|d| d.resolve_path(gctx)))
++}
++
++/// The patched tree of `pkg` (a crates.io package) in [`collabo_crates_dir`], if there is one.
++fn collabo_crate_tree(
++    gctx: &GlobalContext,
++    source_id: SourceId,
++    pkg: PackageId,
++) -> CargoResult<Option<PathBuf>> {
++    if !source_id.is_crates_io() {
++        return Ok(None);
++    }
++    let Some(dir) = collabo_crates_dir(gctx)? else {
++        return Ok(None);
++    };
++    let tree = dir.join(format!("{}-{}", pkg.name(), pkg.version()));
++    Ok(tree.join("Cargo.toml").is_file().then_some(tree))
++}
++
++/// The crates.io packages [`collabo_crates_dir`] has patched trees of (`<name>-<version>`: the
++/// first `-` a version follows), for the resolver to prefer.
++pub fn collabo_crate_ids(gctx: &GlobalContext) -> CargoResult<Vec<PackageId>> {
++    let Some(dir) = collabo_crates_dir(gctx)? else {
++        return Ok(Vec::new());
++    };
++    let Ok(entries) = fs::read_dir(&dir) else {
++        return Ok(Vec::new());
++    };
++    let source_id = SourceId::crates_io(gctx)?;
++    let mut ids = Vec::new();
++    for entry in entries.flatten() {
++        let file_name = entry.file_name();
++        let Some(folder) = file_name.to_str() else {
++            continue;
++        };
++        if !entry.path().join("Cargo.toml").is_file() {
++            continue;
++        }
++        if let Some((name, version)) = folder.match_indices('-').find_map(|(i, _)| {
++            semver::Version::parse(&folder[i + 1..])
++                .ok()
++                .map(|v| (&folder[..i], v))
++        }) {
++            ids.push(PackageId::new(name.into(), version, source_id));
++        }
++    }
++    Ok(ids)
++}
++
+ /// Get the maximum unpack size that Cargo permits
+ /// based on a given `size` of your compressed file.
+ ///
+--- a/src/tools/cargo/src/workspace/registry.rs
++++ b/src/tools/cargo/src/workspace/registry.rs
+@@ -601,7 +601,16 @@
+         override_summary: &Summary,
+         real_summary: &Summary,
+     ) -> CargoResult<()> {
+-        let mut real_deps = real_summary.dependencies().iter().collect::<Vec<_>>();
++        // A dependency only std's own build of a crate takes (libc's optional
++        // rustc-std-workspace-core, whose version requirement differs from release to release) is
++        // no change to a graph outside std: a path override of libc (the guest's, for every
++        // version a lock file names) would otherwise warn on every build.
++        let std_only = |d: &Dependency| d.package_name().starts_with("rustc-std-workspace-");
++        let mut real_deps = real_summary
++            .dependencies()
++            .iter()
++            .filter(|d| !std_only(d))
++            .collect::<Vec<_>>();
+ 
+         let boilerplate = "\
+ This is currently allowed but is known to produce buggy behavior with spurious
+@@ -617,6 +626,9 @@
+ ";
+ 
+         for dep in override_summary.dependencies() {
++            if std_only(dep) {
++                continue;
++            }
+             if let Some(i) = real_deps.iter().position(|d| dep == *d) {
+                 real_deps.remove(i);
+                 continue;

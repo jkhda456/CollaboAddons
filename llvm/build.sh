@@ -27,6 +27,10 @@
 #   FORCE=src,native,runtimes,cross,cpio  re-run the named stages
 #   JOBS=N, NINJA_FLAGS="-k 0"            passed to the native and cross builds' ninja
 #
+#   ./build.sh toolchain                  only src, native and runtimes: what other add-ons compile
+#                                         the guest's C/C++ with (the rust add-on: build/native's
+#                                         clang, build/runtimes-install's libc++), without the cross
+#                                         build or a new out/llvm.cpio
 #   ./build.sh dist [ARCHIVE]             builds nothing: packs the code and out/ (not build/) into
 #                                         ARCHIVE (default dist/llvm-addon-YYYYMMDD.tar.gz)
 set -euo pipefail
@@ -279,6 +283,10 @@ if stage runtimes "$RTI/lib/libc++.a" "$NATIVE/.stamp" "$(record "$B/runtimes.fl
   done
   no_legacy_eh "$RTI"/lib/*.a
   rm -rf "$B/runtimes"   # the objects; the install is what the next stages use
+fi
+if [[ "${1:-}" == toolchain ]]; then
+  echo "== toolchain ready: $NATIVE/bin (clang, lld, llvm-ar), $RTI (libc++, libc++abi, libunwind)"
+  exit 0
 fi
 
 # ── stage cross: LLVM tools for wasm32 ────────────────────────────────────────

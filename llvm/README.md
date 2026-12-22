@@ -145,6 +145,10 @@ reconfigures its tree in place (`build/cross.config`); a tool added to `LLVM_TOO
 (`build/cross.tools`), and the tools are linked again when `userspace`'s `libc.a` or compiler-rt
 changed (ninja does not know of them).
 
+`addons/llvm/build.sh toolchain` runs only `src`, `native` and `runtimes`: what the rust add-on
+compiles the guest's C/C++ with (`build/native`'s clang, `build/runtimes-install`'s libc++), without
+the cross build or a new `out/llvm.cpio` (49 min on an x86_64 VM with 3 vCPUs, 2026-12-17).
+
 `addons/llvm/build.sh dist [ARCHIVE]` builds nothing: it packs the code and `out/` — not `build/`
 (gigabytes) — into `dist/llvm-addon-YYYYMMDD.tar.gz` (about 120 MB), as `llvm/` with the add-ons'
 `LICENSE` beside it. Unpacked in `addons/`, it is a built add-on, which the steps above rebuild.

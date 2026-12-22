@@ -1,10 +1,20 @@
 # The rust add-on's defaults for cargo in the guest. At /.cargo/config.toml: cargo reads the
 # .cargo/config.toml of the current directory and of every directory above it, so these hold for
-# every project (and give way to the project's own, CARGO_HOME's, and the environment's). build.sh
-# appends a [patch.crates-io] for the crates that get this platform's ABI wrong on crates.io (libc,
-# rustix, linux-raw-sys), from /usr/lib/rustlib/src/crates.
+# every project (and give way to the project's own, CARGO_HOME's, and the environment's).
+
+# libc: the guest's (crates.io's libc with this platform's ABI, python/libc-wasm32) in place of
+# crates.io's, whatever version a lock file or a requirement names: cargo's path override. A lock
+# file stays as it is (`--locked` builds pass). It must be at least as new as any crate needs.
+paths = ["/usr/lib/rustlib/src/libc"]
+
 [env]
 # The cc crate's sysroot for wasm32 Linux (the C library and headers: /usr, with the llvm add-on's
 # cc); newer cc crates stop without it.
 WASM_MUSL_SYSROOT = { value = "/usr", force = false }
 
+[collabo]
+# crates.io packages this platform needs changed (rustix, linux-raw-sys: wasm32 Linux), each a
+# <name>-<version> folder here: the guest's cargo takes one in place of that package's .crate,
+# keeping crates.io's package ID and checksum (lock files stay as they are), and prefers its version
+# when it picks one (patches/rust/0012). Empty: crates.io's as they are.
+crates = "/usr/lib/rustlib/src/crates"

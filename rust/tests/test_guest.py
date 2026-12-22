@@ -3,8 +3,9 @@
 network), this script checks what each printed. Run by tests/run.sh.
 
 The guest is the packaged runtime (COLLABO_RUNTIME, default dist/runtime/collabo-core-<platform>)
-with out/rust.cpio (RUST_CPIO); RUST_ENGINE picks another engine. NET=1 adds a step with crates.io
-(serde, serde_json: the network allowed to crates.io's hosts); LLVM=1 one with the llvm add-on too
+with out/rust.cpio (RUST_CPIO); RUST_ENGINE picks another engine. NET=1 adds steps with crates.io
+(the network allowed to crates.io's hosts): serde and serde_json; and a lock file kept as it is by a
+--locked build with the guest's libc and patched rustix (net_locked); LLVM=1 one with the llvm add-on too
 (LLVM_CPIO, default ../llvm/out/llvm.cpio): C in a build script, the zstd crate.
 """
 import os
@@ -56,6 +57,9 @@ EXPECTED = {
     "cargo_new": ["Hello, world!"],
     "clippy_fmt": ["clippy::len_zero", "formatted"],
     "net_serde": ['{"name":"guest","n":7,"tags":["a","b"]}', "round trip: true"],
+    "net_locked": ['version = "0.38.44"', 'version = "1.1.4"', 'version = "0.4.15"', 'version = "0.12.1"',
+                   'version = "0.2.182"', "lock unchanged", "0",
+                   "time_t 8, sigaction 140", "stat /: dir true, same inode true", "clock: true"],
     "c_build": ["from C: 402", re.compile(r"zstd: 47 -> \d+ -> 47, same: true")],
 }
 
@@ -152,7 +156,7 @@ def main():
             check(name, status == 0 and lines_match(EXPECTED[name], got), detail)
         else:
             check(name, status == 0, detail)
-    wanted = [n for n in EXPECTED if (n != "net_serde" or NET) and (n != "c_build" or LLVM)]
+    wanted = [n for n in EXPECTED if (not n.startswith("net_") or NET) and (n != "c_build" or LLVM)]
     missing = [n for n in wanted + ["tools", "cargo_test"] if n not in steps]
     if missing:
         check("all steps ran", False, "missing: " + ", ".join(missing) + "\n" + err[-2000:])

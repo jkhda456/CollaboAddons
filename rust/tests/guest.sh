@@ -50,6 +50,24 @@ net_serde() {
   cargo new -q --vcs none netserde && cd netserde && cargo add -q serde --features derive && cargo add -q serde_json \
     && cp /work/src/serde_main.rs src/main.rs && cargo run -q
 }
+# A lock file the guest's crates leave as it is (patches/rust/0012, /.cargo/config.toml): a fresh
+# resolution takes the patched rustix and linux-raw-sys of both lines (as their [patch] did), a libc
+# pinned older than the guest's is the guest's (`paths`; 0.2.182, the oldest rustix 1.1.4 takes), and a
+# --locked build keeps the lock byte for byte (the [patch] made every --locked build fail), with no
+# warning about either
+net_locked() {
+  unset CARGO_NET_OFFLINE
+  cargo new -q --vcs none locked && cd locked || return 1
+  cargo add -q libc@0.2 && cargo add -q rustix@0.38 --features fs,time \
+    && cargo add -q rustix@1 --rename rustix1 --features fs,time && cargo generate-lockfile -q || return 1
+  for c in rustix linux-raw-sys; do sed -n "/^name = \"$c\"$/{n;p}" Cargo.lock; done
+  cargo update -q -p libc --precise 0.2.182 && sed -n '/^name = "libc"$/{n;p}' Cargo.lock || return 1
+  cp Cargo.lock lock.before && cp /work/src/locked_main.rs src/main.rs
+  cargo build -q --locked 2>build.err || { cat build.err; return 1; }
+  cmp -s Cargo.lock lock.before && echo "lock unchanged"
+  grep -c -i -e 'path override' -e 'patch' build.err
+  ./target/debug/locked
+}
 # With the llvm add-on too (LLVM=1): C in a build script (the cc crate), and a -sys crate (zstd)
 c_build() {
   unset CARGO_NET_OFFLINE
@@ -68,7 +86,7 @@ clippy_fmt() {
 }
 
 steps="tools hello smoke uncaught compile_error cargo_build cargo_release cargo_test macro_panic cargo_new clippy_fmt"
-[ -n "$NET" ] && steps="$steps net_serde"
+[ -n "$NET" ] && steps="$steps net_serde net_locked"
 [ -n "$LLVM" ] && steps="$steps c_build"
 for s in $steps; do
   echo "### $s"

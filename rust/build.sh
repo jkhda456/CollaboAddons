@@ -5,14 +5,20 @@
 # rustfmt — packed as out/rust.cpio (an overlay: /usr/bin/{rustc,rustdoc,rustfmt,clippy-driver,
 # cargo,cargo-clippy,cargo-fmt}, /usr/lib/rustlib, /.cargo/config.toml). README.md has the details.
 #
-# Sources: Rust 1.99.1 — RUST_SRC is the GitHub archive of its tag; the build takes the tree from
-# the official rustc-1.99.1-src.tar.xz (checksum-pinned, sources.lock), which holds the same files
-# and what the archive leaves out: the submodules (src/llvm-project, src/tools/cargo,
-# library/backtrace) and the commit the release was built from (git-commit-info).
-# `./build.sh verify-src` compares the two. The host compiler is the official Rust 1.99.1 for
-# this machine (pinned the same way): it builds the guest's std and cross-compiles rustc and
-# cargo, so the guest's rustc is the same release, identifies itself the same way and reads the
-# same metadata.
+# Sources: Rust 1.99.1 from the official rustc-1.99.1-src.tar.xz (checksum-pinned, sources.lock),
+# which holds the tag's files and what GitHub's archive of the tag leaves out: the submodules
+# (src/llvm-project, src/tools/cargo, library/backtrace) and the commit the release was built from
+# (git-commit-info). RUST_SRC is one of two things:
+#   - that tarball unpacked (a folder rustc-1.99.1-src with git-commit-hash): it stands for the
+#     tarball, which is then not downloaded; its version and commit are checked. The default when
+#     there is no /mnt/utm tree: ../org/rust/rustc-1.99.1-src beside collaboCore (as the llvm
+#     add-on's ../org/llvm-project).
+#   - GitHub's archive of the tag (/mnt/utm/workspace/rust/rust-1.99.1, the aarch64 build PC's;
+#     the default where it exists): the files come from the tarball; `./build.sh verify-src`
+#     compares the two.
+# The host compiler is the official Rust 1.99.1 for this machine (x86_64 or aarch64, pinned the same
+# way): it builds the guest's std and cross-compiles rustc and cargo, so the guest's rustc is the
+# same release, identifies itself the same way and reads the same metadata.
 #
 # Stages (each skipped when its output is up to date):
 #   dl        download and check the pinned tarballs ($W/dl)
@@ -30,11 +36,13 @@
 #   cpio      pack out/rust.cpio and the licenses
 #
 # Needs: ./build.sh userspace (musl sysroot with dlopen, compiler-rt) and python (python/deps: the
-# guest's OpenSSL, for cargo), the llvm add-on built (addons/llvm/build/native: its clang compiles
-# LLVM's C++ for the guest; build/runtimes-install: libc++), clang-19/lld-19 on the host (the
-# tablegens), and network for the first run (downloads, crates). tools/go runs this from a copy.
+# guest's OpenSSL, for cargo), the llvm add-on's toolchain (`addons/llvm/build.sh toolchain`:
+# build/native, whose clang compiles LLVM's C++ for the guest; build/runtimes-install: libc++),
+# clang-19/lld-19 on the host (the tablegens), and network for the first run (downloads, crates).
+# tools/go runs this from a copy.
 #
-# Room: $W (RUST_ADDON_WORK, default: build/collabo inside RUST_SRC, a folder of its own) holds what
+# Room: $W (RUST_ADDON_WORK, default: build/collabo inside RUST_SRC, a folder of its own, or this
+# add-on's build/collabo when RUST_SRC is the tarball unpacked) holds what
 # is only written and read through, never mapped: the downloads, cargo's home (crates' sources) and
 # the cross-compiled LLVM's build tree, whose products are copied to build/llvm. It may be a shared
 # folder (9p), whose clock may differ from this machine's: the stages' stamps stay in build/, cargo
@@ -51,14 +59,18 @@ U="$ROOT/userspace"
 TOOLS="$ROOT/.tools"
 B="$A/build"
 OUT="$A/out"
-RUST_SRC="${RUST_SRC:-/mnt/utm/workspace/rust/rust-1.99.1}"
-W="${RUST_ADDON_WORK:-$RUST_SRC/build/collabo}"
+RUST_VERSION=1.99.1
+RUST_SRC="${RUST_SRC:-/mnt/utm/workspace/rust/rust-$RUST_VERSION}"
+[[ -d "$RUST_SRC" ]] || RUST_SRC="$ROOT/../org/rust/rustc-$RUST_VERSION-src"
+[[ ! -d "$RUST_SRC" ]] || RUST_SRC="$(cd "$RUST_SRC" && pwd)"
+# SRC_TREE: RUST_SRC when it is the official tarball unpacked (the tarball adds git-commit-hash)
+SRC_TREE=""; [[ ! -f "$RUST_SRC/git-commit-hash" ]] || SRC_TREE="$RUST_SRC"
+if [[ -n "$SRC_TREE" ]]; then W="${RUST_ADDON_WORK:-$A/build/collabo}"; else W="${RUST_ADDON_WORK:-$RUST_SRC/build/collabo}"; fi
 WL="${RUST_ADDON_LOCAL:-$A/build/work}"     # what must not be read from a shared folder
 RT="$WL/target-rustc" TT="$WL/target-tools" CT="$WL/target-cargo"   # cargo's target directories
 JOBS="${JOBS:-$(nproc)}"
 FORCE=",${FORCE:-},"
 
-RUST_VERSION=1.99.1
 HOST_TRIPLE="$(uname -m)-unknown-linux-gnu"
 TARGET=wasm32-unknown-linux-musl
 LLVM_ADDON="$A/../llvm/build"
@@ -91,7 +103,9 @@ fail() { tail -40 "$1"; echo "FAILED: $2 (log: $1)" >&2; exit 1; }
 # no file: its flags)
 record() {
   mkdir -p "$(dirname "$1")"
-  [[ -f "$1" && "$(cat "$1")" == "$2" ]] || printf '%s\n' "$2" > "$1"
+  # (against what printf wrote, the newlines at its end included, which $(cat) alone would drop: a
+  # TEXT that ends in one, as sources.lock's lists do, would otherwise never match)
+  [[ -f "$1" && "$(cat "$1"; printf x)" == "$2"$'\n'x ]] || printf '%s\n' "$2" > "$1"
   echo "$1"
 }
 check() { [[ -e "$1" ]] || { echo "missing: $1" >&2; echo "  $2" >&2; exit 1; }; }
@@ -99,8 +113,8 @@ check() { [[ -e "$1" ]] || { echo "missing: $1" >&2; echo "  $2" >&2; exit 1; };
 check "$SYSROOT/lib/libc.a"       "run: ./build.sh userspace"
 check "$SYSROOT/lib/libc.exports" "run: ./build.sh userspace"
 check "$RT_LIB"                   "run: ./build.sh userspace"
-check "$WASM_BIN/clang"           "build the llvm add-on first: addons/build.sh llvm"
-check "$RTI/lib/libc++.a"         "build the llvm add-on first: addons/build.sh llvm"
+check "$WASM_BIN/clang"           "build the llvm add-on's toolchain first: bash addons/llvm/build.sh toolchain"
+check "$RTI/lib/libc++.a"         "build the llvm add-on's toolchain first: bash addons/llvm/build.sh toolchain"
 check "$CMAKE"                    "run: ./build.sh tools"
 for t in clang-19 clang++-19 lld-19; do command -v $t >/dev/null || { echo "missing: $t" >&2; exit 1; }; done
 
@@ -128,10 +142,29 @@ fi
 DL="$W/dl"
 # shellcheck disable=SC1091
 source "$A/sources.lock"
-if stage dl "$B/dl.stamp" "$A/sources.lock"; then
+grep -q "^rust-$RUST_VERSION-$HOST_TRIPLE.tar.xz " <<<"$DOWNLOADS" \
+  || { echo "sources.lock pins no host compiler for $HOST_TRIPLE (rust-$RUST_VERSION-$HOST_TRIPLE.tar.xz)" >&2; exit 1; }
+if [[ -n "$SRC_TREE" ]]; then
+  # the tarball unpacked: the folder's name is the tarball's top (the src stage reads it as the
+  # tarball's paths), and it is this release
+  [[ "$(basename "$SRC_TREE")" == "rustc-$RUST_VERSION-src" ]] \
+    || { echo "RUST_SRC ($SRC_TREE) must be named rustc-$RUST_VERSION-src, as the tarball unpacks" >&2; exit 1; }
+  [[ "$(cat "$SRC_TREE/git-commit-hash")" == "$RUST_COMMIT" && "$(cut -d' ' -f1 "$SRC_TREE/version")" == "$RUST_VERSION" ]] \
+    || { echo "RUST_SRC ($SRC_TREE) is not rust $RUST_VERSION at $RUST_COMMIT" >&2; exit 1; }
+  echo "== sources: $SRC_TREE (rustc-$RUST_VERSION-src.tar.xz unpacked)"
+fi
+# What is downloaded: this machine's host compiler, and the source tarball unless RUST_SRC is it.
+# (The stage's input is that list, not all of sources.lock: GUEST_CRATE_SUMS changes no download, and
+# every stage after this one depends on it.)
+DL_REC="$(record "$B/dl.mode" "$HOST_TRIPLE ${SRC_TREE:+tree} $DOWNLOADS")"
+if stage dl "$B/dl.stamp" "$DL_REC"; then
   mkdir -p "$DL"
   while read -r name sha url; do
     [[ -n "$name" ]] || continue
+    case "$name" in
+      rust-"$RUST_VERSION"-*.tar.xz) [[ "$name" == "rust-$RUST_VERSION-$HOST_TRIPLE.tar.xz" ]] || continue ;;
+      rustc-*-src.tar.xz) [[ -z "$SRC_TREE" ]] || continue ;;
+    esac
     if [[ ! -f "$DL/$name" ]] || ! echo "$sha  $DL/$name" | sha256sum -c --quiet - 2>/dev/null; then
       echo "  fetch $name"
       curl -fSL --retry 3 -o "$DL/$name.part" "$url" && mv "$DL/$name.part" "$DL/$name"
@@ -159,6 +192,17 @@ RS="$B/src/rust"
 LS="$B/src/llvm-project"
 TARBALL="$DL/rustc-$RUST_VERSION-src.tar.xz"
 TOP="rustc-$RUST_VERSION-src"
+# unpack_src DEST STRIP [--exclude=TOP/PATH...] TOP/PATH...: those paths of the official sources into
+# DEST, STRIP leading components dropped: from the tarball, or from RUST_SRC when it is the tarball
+# unpacked (a tar stream of the same names)
+unpack_src() {
+  local dest=$1 strip=$2; shift 2
+  if [[ -n "$SRC_TREE" ]]; then
+    tar -C "$(dirname "$SRC_TREE")" -cf - "$@" | tar -xf - -C "$dest" --strip-components="$strip"
+  else
+    tar -xJf "$TARBALL" -C "$dest" --strip-components="$strip" "$@"
+  fi
+}
 RUST_PATHS="compiler library src/version src/stage0 src/tools/cargo src/tools/rustfmt src/tools/clippy
 src/tools/rust-installer src/librustdoc src/rustdoc-json-types src/tools/lld-wrapper src/build_helper
 src/rustc-std-workspace Cargo.toml Cargo.lock COPYRIGHT LICENSE-APACHE LICENSE-MIT LICENSES
@@ -174,7 +218,7 @@ if stage src "$B/src.stamp" "$B/dl.stamp" "$SRC_REC" "$A"/patches/rust/*.patch "
   rm -rf "$LS"; mkdir -p "$B/src"
   excl=(); for p in $LLVM_EXCLUDE; do excl+=("--exclude=$TOP/src/llvm-project/$p"); done
   inc=(); for p in $LLVM_PATHS; do inc+=("$TOP/src/llvm-project/$p"); done
-  tar -xJf "$TARBALL" -C "$B/src" --strip-components=2 "${excl[@]}" "${inc[@]}"
+  unpack_src "$B/src" 2 "${excl[@]}" "${inc[@]}"
   for p in "$A"/patches/llvm/*.patch; do
     [[ -e "$p" ]] || continue
     echo "  patch llvm: $(basename "$p")"; patch -d "$LS" -p1 --no-backup-if-mismatch -s < "$p"
@@ -183,7 +227,7 @@ if stage src "$B/src.stamp" "$B/dl.stamp" "$SRC_REC" "$A"/patches/rust/*.patch "
   rm -rf "$RS.new"; mkdir -p "$RS.new"
   excl=(); for p in $RUST_EXCLUDE; do excl+=("--exclude=$TOP/$p"); done
   inc=(); for p in $RUST_PATHS; do inc+=("$TOP/$p"); done
-  tar -xJf "$TARBALL" -C "$RS.new" --strip-components=1 "${excl[@]}" "${inc[@]}"
+  unpack_src "$RS.new" 1 "${excl[@]}" "${inc[@]}"
   for p in "$A"/patches/rust/*.patch; do
     [[ -e "$p" ]] || continue
     echo "  patch rust: $(basename "$p")"; patch -d "$RS.new" -p1 --no-backup-if-mismatch -s < "$p"
@@ -249,8 +293,7 @@ EOF
 chmod +x "$GUEST_CC"; ln -sf guest-cc "$B/bin/guest-c++"
 
 # ── crates: crates.io packages the guest needs changed (patches/crates/<name>-<version>@*.patch) ─
-# libc: tombl's fork's ILP32 musl ABI for wasm32 (the guest's toolchain uses the fork at
-# python/build-rust-toolchain.sh's LIBC_REV; the same change, on the version std locks). rustix and
+# (libc is not one of them: see the libc stage.) rustix and
 # linux-raw-sys: wasm32 Linux as the asm-generic 32-bit ABI (riscv32's), from the codex add-on.
 # object: a wasm32 Linux program's native format is wasm. @wasm-cfg: crates that take wasm32 for a
 # browser narrowed to wasm that is not Linux (by the codex add-on's patches/narrow-wasm-cfg.py;
@@ -287,7 +330,62 @@ for nv in $PATCHED_CRATES; do
   k="$(echo "$nv" | tr '.+-' '___')"
   PATCH_CRATES+=(--config "patch.crates-io.$k.path='$CR/$nv'" --config "patch.crates-io.$k.package='${nv%-*}'")
 done
-LIBC_VERSION=0.2.189
+# ── guest-crates: crates.io packages only the guest's own builds get changed ─────────────────────
+# patches/guest-crates/<name>-<version>@*.patch, each package's checksum in sources.lock's
+# GUEST_CRATE_SUMS: io-uring (wasm32 Linux past its arch check). Nothing built here takes them, so a
+# new one only packs the cpio again (patches/crates/ would build rustc and cargo again).
+GCR="$B/guest-crates"
+GUEST_ONLY_CRATES="$(ls "$A"/patches/guest-crates/ 2>/dev/null | sed -n 's/^\(.*-[0-9][0-9A-Za-z.+]*\)@.*\.patch$/\1/p' | sort -u)"
+if stage guest-crates "$GCR/.stamp" "$(record "$B/guest-crates.sums" "$GUEST_CRATE_SUMS")" "$A"/patches/guest-crates/*.patch; then
+  rm -rf "$GCR"; mkdir -p "$GCR"
+  for nv in $GUEST_ONLY_CRATES; do
+    sum="$(echo "$GUEST_CRATE_SUMS" | awk -v nv="$nv" '$1 == nv { print $2 }')"
+    [[ -n "$sum" ]] || { echo "no checksum for $nv in sources.lock's GUEST_CRATE_SUMS" >&2; exit 1; }
+    if [[ ! -f "$DL/$nv.crate" ]] || ! echo "$sum  $DL/$nv.crate" | sha256sum -c --quiet - >/dev/null 2>&1; then
+      curl -fsSL --retry 3 -o "$DL/$nv.crate" "https://static.crates.io/crates/${nv%-*}/$nv.crate"
+      echo "$sum  $DL/$nv.crate" | sha256sum -c --quiet - || { echo "checksum mismatch: $nv" >&2; exit 1; }
+    fi
+    tar -xzf "$DL/$nv.crate" -C "$GCR"
+    for p in "$A"/patches/guest-crates/"$nv"@*.patch; do
+      patch -d "$GCR/$nv" -p1 --no-backup-if-mismatch -s < "$p"
+    done
+  done
+  touch "$GCR/.stamp"
+fi
+
+# ── libc: crates.io's libc made the guest's (python/libc-wasm32) ─────────────────────────────────
+# The one libc of every Rust build for the guest: python/build-rust-toolchain.sh's LIBC_VERSION
+# (checksum-pinned there) with python/libc-wasm32/inject.py, as .tools/rust-wasm/libc is made. std
+# takes it as its [patch] (its own lock rewritten to that version); rustc, the tools and cargo and
+# every guest build (/.cargo/config.toml) by cargo's `paths` override, whatever version a lock file
+# names, the lock file left as it is.
+LW="$ROOT/python/libc-wasm32"
+LIBC_VERSION="$(sed -n 's/^LIBC_VERSION=//p' "$ROOT/python/build-rust-toolchain.sh")"
+LIBC_SHA256="$(sed -n 's/^LIBC_SHA256=//p' "$ROOT/python/build-rust-toolchain.sh")"
+[[ -n "$LIBC_VERSION" && -n "$LIBC_SHA256" ]] || { echo "no LIBC_VERSION/LIBC_SHA256 in python/build-rust-toolchain.sh" >&2; exit 1; }
+LIBC="$B/libc"
+LIBC_REC="$(record "$B/libc.unit" "libc-$LIBC_VERSION $LIBC_SHA256 $(cat "$LW/wasm32.rs" "$LW/inject.py" | sha256sum | cut -c1-16)")"
+if stage libc "$LIBC/.collabo-libc" "$LIBC_REC"; then
+  crate="$DL/libc-$LIBC_VERSION.crate"
+  if [[ ! -f "$crate" ]] || ! echo "$LIBC_SHA256  $crate" | sha256sum -c --quiet - >/dev/null 2>&1; then
+    curl -fsSL --retry 3 -o "$crate" "https://static.crates.io/crates/libc/libc-$LIBC_VERSION.crate"
+  fi
+  echo "$LIBC_SHA256  $crate" | sha256sum -c --quiet - || { echo "checksum mismatch: $crate" >&2; exit 1; }
+  rm -rf "$LIBC.new"; mkdir -p "$LIBC.new"
+  tar -xzf "$crate" -C "$LIBC.new" --strip-components=1
+  python3 -I "$LW/inject.py" "$LIBC.new"
+  printf 'crates.io libc %s (sha256 %s) with python/libc-wasm32\n' "$LIBC_VERSION" "$LIBC_SHA256" > "$LIBC.new/.collabo-libc"
+  rm -rf "$LIBC"; mv "$LIBC.new" "$LIBC"
+fi
+GUEST_LIBC=(--config "paths=[\"$LIBC\"]")
+# libc_check DIR CARGO-ARG...: stop when the libc of the graph cargo resolves in DIR (with ARGs) is
+# not that one
+libc_check() {
+  local dir="$1" found; shift
+  found="$(cd "$dir" && cargo metadata --format-version 1 --filter-platform "$TARGET" "$@" 2>/dev/null \
+    | python3 -I -c 'import json, sys; print(" ".join(sorted({p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"] == "libc"})))')"
+  [[ "$found" == "$LIBC/Cargo.toml" ]] || { echo "$dir: libc is not the guest's ($LIBC): ${found:-none}" >&2; exit 1; }
+}
 # pin_crates: the workspace's Cargo.lock (in the current directory) at the patched versions (two
 # rounds: one may need another first, as linux-raw-sys's version follows rustix's)
 pin_crates() {
@@ -319,7 +417,7 @@ STD_B="$WL/std-build"
 COMMIT="$(cat "$RS/git-commit-hash")"
 STD_FLAGS="-Cembed-bitcode=yes -Zforce-unstable-if-unmarked --remap-path-prefix=$RS=/rustc/$COMMIT --remap-path-prefix=$CARGO_HOME=/rust/deps"
 STD_REC="$(record "$B/std.flags" "$STD_FLAGS")"
-if stage std "$TLIB/.stamp" "$B/src.stamp" "$A/patches/crates/libc-$LIBC_VERSION@wasm32.patch" "$STD_REC" "$A"/rt/*.c "$SYSROOT/lib/libc.a" "$RT_LIB"; then
+if stage std "$TLIB/.stamp" "$B/src.stamp" "$LIBC/.collabo-libc" "$STD_REC" "$A"/rt/*.c "$SYSROOT/lib/libc.a" "$RT_LIB"; then
   # afresh (half a minute): cargo does not always see that the library's sources changed
   rm -rf "$STD_B/target"
   mkdir -p "$STD_B/src" "$STD_B/.cargo"
@@ -327,9 +425,19 @@ if stage std "$TLIB/.stamp" "$B/src.stamp" "$A/patches/crates/libc-$LIBC_VERSION
   printf '[package]\nname = "sysroot-build"\nversion = "0.0.0"\nedition = "2024"\n' > "$STD_B/Cargo.toml"
   printf '[unstable]\nbuild-std = ["std", "panic_unwind", "panic_abort", "proc_macro", "test"]\nbuild-std-features = ["panic-unwind"]\n' \
     > "$STD_B/.cargo/config.toml"
-  # the library's own Cargo.toml takes the patched libc
-  grep -q "^libc = { path" "$RS/library/Cargo.toml" || \
-    sed -i "s|^\[patch.crates-io\]$|[patch.crates-io]\nlibc = { path = '$CR/libc-$LIBC_VERSION' }|" "$RS/library/Cargo.toml"
+  # the library's own Cargo.toml takes the guest's libc, and its lock that version (a path package:
+  # no source, no checksum)
+  sed -i '/^libc = { path = /d' "$RS/library/Cargo.toml"
+  sed -i "s|^\[patch.crates-io\]$|[patch.crates-io]\nlibc = { path = '$LIBC' }|" "$RS/library/Cargo.toml"
+  python3 -I - "$RS/library/Cargo.lock" "$LIBC_VERSION" <<'PY'
+import re, sys
+path, version = sys.argv[1:]
+text = open(path).read()
+new, n = re.subn(r'\[\[package\]\]\nname = "libc"\nversion = "[^"]*"\n(?:source = "[^"]*"\n)?(?:checksum = "[^"]*"\n)?',
+                 f'[[package]]\nname = "libc"\nversion = "{version}"\n', text)
+assert n == 1, f"{path}: libc's package not found once"
+open(path, "w").write(new)
+PY
   (
     cd "$STD_B"
     export RUST_ADDON_NO_SYSROOT=1 RUSTC="$B/bin/rustc" __CARGO_TESTS_ONLY_SRC_ROOT="$RS/library"
@@ -344,9 +452,6 @@ if stage std "$TLIB/.stamp" "$B/src.stamp" "$A/patches/crates/libc-$LIBC_VERSION
   done
   SC="$TLIB/self-contained"
   cp "$SYSROOT/lib/crt1.o" "$SYSROOT/lib/libc.a" "$SC/"
-  # with the memory-mapping calls the C library lacks (copies: rt/mman-wasm.c)
-  "$WASM_BIN/clang" $WASM_CFLAGS -O2 -c "$A/rt/mman-wasm.c" -o "$STD_B/mman-wasm.o"
-  "$WASM_BIN/llvm-ar" rs "$SC/libc.a" "$STD_B/mman-wasm.o"
   cp "$RT_LIB" "$SC/libclang_rt.builtins.a"
   cp "$RT_LIB" "$SC/libclang_rt.builtins-shared.a"
   "$WASM_BIN/llvm-ar" d "$SC/libclang_rt.builtins-shared.a" __c_longjmp.S.o
@@ -497,7 +602,8 @@ if stage rustc "$B/rustc.stamp" "$B/src.stamp" "$CR/.stamp" "$TLIB/.stamp" "$B/l
     export "${GUEST_ENV[@]}"
     export "CARGO_TARGET_$(echo "$TARGET" | tr a-z- A-Z_)_RUSTFLAGS=$GUEST_RUSTFLAGS $DLOPEN_FLAGS"
     pin_crates
-    cargo build --release --target "$TARGET" -Zchecksum-freshness "${PATCH_CRATES[@]}" -j"$JOBS" \
+    libc_check . "${PATCH_CRATES[@]}" "${GUEST_LIBC[@]}" --manifest-path compiler/rustc/Cargo.toml
+    cargo build --release --target "$TARGET" -Zchecksum-freshness "${PATCH_CRATES[@]}" "${GUEST_LIBC[@]}" -j"$JOBS" \
       --manifest-path compiler/rustc/Cargo.toml --features llvm,max_level_info --target-dir "$RT"
   ) > "$B/rustc.log" 2>&1 || fail "$B/rustc.log" "rustc for $TARGET"
   [[ -f "$RUSTC_WASM" ]] || { echo "cargo wrote no rustc-main" >&2; exit 1; }
@@ -537,7 +643,7 @@ if stage tools "$B/tools.stamp" "$B/rustc.stamp" $(find "$A/tools/multicall" -ty
       CFG_RELEASE_NUM="$RUST_VERSION" DOC_RUST_LANG_ORG_CHANNEL="https://doc.rust-lang.org/$RUST_VERSION"
     # the C++ library rustc_llvm names (its build script's search path is not in this build)
     export "CARGO_TARGET_$(echo "$TARGET" | tr a-z- A-Z_)_RUSTFLAGS=$GUEST_RUSTFLAGS $DLOPEN_FLAGS -Lnative=$B/cxxlib"
-    cargo build --release --target "$TARGET" -Zchecksum-freshness "${PATCH_CRATES[@]}" -j"$JOBS" \
+    cargo build --release --target "$TARGET" -Zchecksum-freshness "${PATCH_CRATES[@]}" "${GUEST_LIBC[@]}" -j"$JOBS" \
       -p collabo-rustc -p clippy -p rustfmt-nightly --bin rustc --bin cargo-clippy --bin cargo-fmt \
       --target-dir "$TT"
   ) > "$B/tools.log" 2>&1 || fail "$B/tools.log" "rustdoc, clippy, rustfmt for $TARGET"
@@ -574,7 +680,8 @@ if stage cargo "$B/cargo.stamp" "$B/src.stamp" "$CR/.stamp" "$TLIB/.stamp" "$CAR
     export "${CARGO_ENV[@]}"
     export "CARGO_TARGET_$(echo "$TARGET" | tr a-z- A-Z_)_RUSTFLAGS=$GUEST_RUSTFLAGS"
     pin_crates
-    cargo build --release --target "$TARGET" -Zchecksum-freshness "${PATCH_CRATES[@]}" -j"$JOBS" \
+    libc_check . "${PATCH_CRATES[@]}" "${GUEST_LIBC[@]}"
+    cargo build --release --target "$TARGET" -Zchecksum-freshness "${PATCH_CRATES[@]}" "${GUEST_LIBC[@]}" -j"$JOBS" \
       --features curl/static-curl,vendored-libgit2 --bin cargo --target-dir "$CT"
   ) > "$B/cargo.log" 2>&1 || fail "$B/cargo.log" "cargo for $TARGET"
   [[ -f "$CARGO_WASM" ]] || { echo "cargo wrote no cargo" >&2; exit 1; }
@@ -587,7 +694,7 @@ fi
 #   it links with, lld): rustc's sysroot is /usr, as for a distribution's rustc.
 CPIO="$OUT/rust.cpio"
 if stage cpio "$CPIO" "$B/tools.stamp" "$B/cargo.stamp" "$TLIB/.stamp" "$B/llvm.stamp" "$A/share/cargo/config.toml" \
-     "$A"/guest/* "$CR/.stamp"; then
+     "$A"/guest/* "$CR/.stamp" "$GCR/.stamp"; then
   ST="$B/stage"
   rm -rf "$ST"; mkdir -p "$ST/usr/bin" "$ST/usr/lib/rustlib/$TARGET/bin" "$ST/usr/share/doc/rust"
   # without DWARF (none: debuginfo is off) and producers, but with the name section: a trap's
@@ -606,15 +713,18 @@ if stage cpio "$CPIO" "$B/tools.stamp" "$B/cargo.stamp" "$TLIB/.stamp" "$B/llvm.
   printf 'rustc\ncargo\nrust-std-%s\nrustfmt\nclippy\n' "$TARGET" > "$ST/usr/lib/rustlib/components"
   chmod -R u+w,go+rX "$ST/usr"
   echo "== packing cpio"
-  # The crates whose crates.io versions get this platform's ABI wrong (libc takes wasm32 Linux for
-  # WALI, with a 64-bit long; rustix and linux-raw-sys know no wasm32 Linux at all), as patched
-  # here, for every project in the guest: /.cargo/config.toml (share/cargo/config.toml) has them as
-  # its [patch.crates-io]. Each stands for the versions of its line (0.2.*, 1.*, 0.38.*, ...).
-  GUEST_PATCH="libc-$LIBC_VERSION rustix-1.1.4 linux-raw-sys-0.12.1 rustix-0.38.44 linux-raw-sys-0.4.15"
+  # For every project in the guest (/.cargo/config.toml, share/cargo/config.toml): libc, the one
+  # crates.io gets this platform's ABI wrong in for every version (it takes wasm32 Linux for WALI,
+  # with a 64-bit long), the guest's (the libc stage) at /usr/lib/rustlib/src/libc by cargo's `paths`
+  # override; rustix and linux-raw-sys, which know no wasm32 Linux at all, as patched here, and the
+  # guest-crates stage's (io-uring), at /usr/lib/rustlib/src/crates/<name>-<version>, which the guest's
+  # cargo takes in place of those crates.io packages (patches/rust/0012: lock files stay as they
+  # are) and prefers.
+  GUEST_CRATES="rustix-1.1.4 linux-raw-sys-0.12.1 rustix-0.38.44 linux-raw-sys-0.4.15"
   mkdir -p "$ST/usr/lib/rustlib/src/crates" "$ST/.cargo"
-  cp "$A/share/cargo/config.toml" "$ST/.cargo/config.toml"
-  printf '\n[patch.crates-io]\n' >> "$ST/.cargo/config.toml"
-  for nv in $GUEST_PATCH; do
+  install -m 644 "$A/share/cargo/config.toml" "$ST/.cargo/config.toml"   # not the checkout's mode (a shared folder's 0770)
+  cp -r "$LIBC" "$ST/usr/lib/rustlib/src/libc"
+  for nv in $GUEST_CRATES; do
     cp -r "$CR/$nv" "$ST/usr/lib/rustlib/src/crates/"
     # linux-raw-sys: of its bindings for every architecture, the one wasm32 is (riscv32's: the
     # asm-generic 32-bit ABI); the others are behind cfgs never true here
@@ -623,9 +733,8 @@ if stage cpio "$CPIO" "$B/tools.stamp" "$B/cargo.stamp" "$TLIB/.stamp" "$B/llvm.
         [[ "$(basename "$d")" == riscv32 ]] || rm -rf "$d"
       done
     fi
-    printf '%s = { package = "%s", path = "/usr/lib/rustlib/src/crates/%s" }\n' \
-      "$(echo "$nv" | tr '.+-' '___')" "${nv%-*}" "$nv" >> "$ST/.cargo/config.toml"
   done
+  for nv in $GUEST_ONLY_CRATES; do cp -r "$GCR/$nv" "$ST/usr/lib/rustlib/src/crates/"; done
   chmod -R u+w,go+rX "$ST/.cargo" "$ST/usr/lib/rustlib/src"
   python3 "$U/mkinitramfs.py" --overlay -o "$CPIO" --tree "usr=$ST/usr" --tree ".cargo=$ST/.cargo"
   rm -rf "$ST"
@@ -642,12 +751,15 @@ if stage cpio "$CPIO" "$B/tools.stamp" "$B/cargo.stamp" "$TLIB/.stamp" "$B/llvm.
   cp "$U/src/musl/COPYRIGHT" "$L/musl-COPYRIGHT.txt" 2>/dev/null || true
   cp "$U/src/llvm/compiler-rt/LICENSE.TXT" "$L/compiler-rt-LICENSE.txt" 2>/dev/null || true
   for f in "$ROOT"/python/build-deps/openssl-*/LICENSE.txt; do [[ -f "$f" ]] && cp "$f" "$L/openssl-LICENSE.txt"; done
-  # what cargo has built in: each -sys crate's bundled C library (its license file in the sources)
+  # what cargo has built in: each -sys crate's bundled C library (its license file in the sources:
+  # the patched crate in build/crates when it is one, as libgit2-sys, else crates.io's in cargo's
+  # home, where a patched one never is in a fresh build). One not found is named, not skipped.
   for cl in curl-sys:curl/COPYING:curl libgit2-sys:libgit2/COPYING:libgit2 libssh2-sys:libssh2/COPYING:libssh2 \
             libnghttp2-sys:nghttp2/COPYING:nghttp2 libz-sys:src/zlib/LICENSE:zlib; do
     IFS=: read -r c f name <<< "$cl"
-    d="$(ls -d "$CARGO_HOME"/registry/src/*/"$c"-* 2>/dev/null | sort -V | tail -1)"
-    [[ -n "$d" && -f "$d/$f" ]] && cp "$d/$f" "$L/$name-LICENSE.txt"
+    d="$( (ls -d "$CR/$c"-* 2>/dev/null || ls -d "$CARGO_HOME"/registry/src/*/"$c"-* 2>/dev/null || true) | sort -V | tail -1)"
+    if [[ -n "$d" && -f "$d/$f" ]]; then cp "$d/$f" "$L/$name-LICENSE.txt"
+    else echo "warning: no license for $name (the $c crate's $f) in build/crates or cargo's registry" >&2; fi
   done
   # SQLite is in the public domain (sqlite3.c's header says so); the Rust crates' licenses: cargo's
   # LICENSE-THIRD-PARTY and each crate's MIT/Apache-2.0

@@ -1,0 +1,21 @@
+io-uring: wasm32 Linux as an architecture whose bindings are the prebuilt sys.rs. Its arch check
+lists the 64-bit ones whose bindgen output was compared; sys.rs has only fixed-width types (__u32,
+__u64: io_uring.h is laid out the same on every architecture), and the system calls are libc's
+SYS_io_uring_* (asm-generic: 425-427). The guest's kernel has no io_uring (CONFIG_IO_URING is off):
+IoUring::new fails with ENOSYS, as users such as caio expect where it is not there (caio 1.0, for
+aiofile, for fastmcp, then takes its thread pool).
+
+--- a/src/sys/mod.rs
++++ b/src/sys/mod.rs
+@@ -22,7 +22,10 @@
+         target_arch = "aarch64",
+         target_arch = "riscv64",
+         target_arch = "loongarch64",
+-        target_arch = "powerpc64"
++        target_arch = "powerpc64",
++        // wasm32 Linux (tombl/linux's port): sys.rs has only fixed-width types, the system calls
++        // are libc's (asm-generic numbers)
++        all(target_arch = "wasm32", target_os = "linux")
+     )),
+     not(io_uring_skip_arch_check)
+ ))]
